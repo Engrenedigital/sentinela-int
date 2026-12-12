@@ -1,6 +1,6 @@
 # Sentinela
 
-[🇧🇷 Português](README.md) \| [🇺🇸 English](README.en.md)
+[🇧🇷 Português](README.md) | [🇺🇸 English](README.en.md)
 
 A dashboard for storing SSH access credentials for your servers,
 validating each access when a server is registered, tracking who logged
@@ -122,7 +122,7 @@ To open the backup on a new server, `.env` must contain the **same**
 
 ## Usage
 
-**New server** --- enter the IP, port, username, and password or private
+**New server** — enter the IP, port, username, and password or private
 key. When saved, the dashboard:
 
 1.  connects and authenticates (if it fails, nothing is saved and the
@@ -133,7 +133,7 @@ key. When saved, the dashboard:
 4.  optionally installs the dashboard's own SSH key and stops storing
     your password.
 
-**Main screen: infrastructure map** --- each server is a node, grouped
+**Main screen: infrastructure map** — each server is a node, grouped
 by network. Connections between them are displayed with an icon,
 protocol, and port:
 
@@ -164,7 +164,7 @@ only; they do not change the servers. Machines discovered on the network
 by agents but not registered appear with a `?`; their side panel has a
 button to register them using the detected IP.
 
-**Server side panel** (click a node) --- status, security score,
+**Server side panel** (click a node) — status, security score,
 CPU/memory/disk, firewall, fail2ban, Docker, last SSH login, last
 dashboard access, and connections. Buttons:
 
@@ -181,7 +181,7 @@ dashboard access, and connections. Buttons:
 
 ![Server htop opened from the dashboard](docs/htop.png)
 
-**Connection and credentials** (under Details) --- connection test,
+**Connection and credentials** (under Details) — connection test,
 credentials, and:
 
 -   **People with access**: grants SSH access to another person, either
@@ -201,10 +201,10 @@ credentials, and:
     5.  allow SSH only from the dashboard and selected IPs (and reopen
         it to everyone). This step works with ufw only.
 
-Steps 3--5 require the dashboard password and are available only after
+Steps 3–5 require the dashboard password and are available only after
 step 1's key has been installed and a connection test has passed.
 
-**Containers, Swarm, and Kubernetes** --- available in the server side
+**Containers, Swarm, and Kubernetes** — available in the server side
 panel and under **Details → Containers**. To make changes, first enable
 **Manage containers** for that server (the dashboard password is
 required). When disabled, the dashboard is read-only.
@@ -228,7 +228,7 @@ required). When disabled, the dashboard is read-only.
         of the changes (names only), a copy of the previous file, and
         optionally run `docker compose up -d` afterward. Projects
         started with `--env-file` are recognized.
--   **Swarm services**: scale (0--50 replicas; scaling down requires the
+-   **Swarm services**: scale (0–50 replicas; scaling down requires the
     password), restart (`update --force`), and undo (`rollback`).
 -   **Images**: pull a tag and remove unused images (the dashboard
     previews what will be deleted and the disk space to be freed).
@@ -253,7 +253,7 @@ Every action re-checks the current state on the server at execution time
 (the container may have changed since the report) and is recorded in the
 history.
 
-**Security updates** --- the "N updates" notice on a server opens the
+**Security updates** — the "N updates" notice on a server opens the
 list of pending security packages (apt-based servers: Ubuntu and
 Debian).
 
@@ -271,12 +271,12 @@ Debian).
     still using old libraries. If the system requires a reboot, it
     displays **Reboot pending** (rebooting is up to you).
 
-**History** --- SSH logins recorded on each server (including logins
+**History** — SSH logins recorded on each server (including logins
 made outside the dashboard, with source IP), sessions opened through the
 dashboard and their duration, alerts, and credential views. A login from
 an IP never seen on that server generates an alert.
 
-**Alerts** --- always available in the history and dashboard log. Alerts
+**Alerts** — always available in the history and dashboard log. Alerts
 can also be sent through **WhatsApp**, using papi-go (Settings →
 WhatsApp notifications: address, instance, API key, and phone numbers),
 and through Telegram if `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are
@@ -290,44 +290,21 @@ the dashboard.
 
 ## What the agent collects
 
-  -----------------------------------------------------------------------
-  Item                                Source
-  ----------------------------------- -----------------------------------
-  fail2ban: status, jails, banned IPs `fail2ban-client status`
-
-  Firewall: type, status, policy,     `ufw`, `firewall-cmd`, `nft`,
-  rules                               `iptables`
-
-  Listening ports and processes       `ss -tulnp`
-
-  Running services                    `systemctl list-units`
-
-  Docker: containers, image, state,   `docker ps -a` and container labels
-  ports, Compose projects             
-
-  Swarm: services, replicas, image    `docker service ls` (manager only)
-
-  Kubernetes: deployments, replicas,  `kubectl` or `k3s kubectl`
-  pods                                
-
-  Accepted SSH logins                 `journalctl` or
-                                      `/var/log/auth.log`,
-                                      `/var/log/secure`
-
-  SSH configuration                   `sshd -T`
-
-  Pending updates and reboot status   `apt-get -s upgrade` or
-                                      `dnf check-update` (once per hour)
-
-  CPU, memory, disk, load, uptime     `/proc`
-
-  Rejected SSH logins (24 h, by IP)   `journalctl`/`auth.log`,
-  and currently banned IPs            `fail2ban-client`
-
-  Networks, private-network           `ip addr`, `ip neigh`, `ip route`,
-  neighbors, routers, and connections `ss`
-  to other servers                    
-  -----------------------------------------------------------------------
+| Item | Source |
+|---|---|
+| fail2ban: status, jails, banned IPs | `fail2ban-client status` |
+| Firewall: type, status, policy, rules | `ufw`, `firewall-cmd`, `nft`, `iptables` |
+| Listening ports and processes | `ss -tulnp` |
+| Running services | `systemctl list-units` |
+| Docker: containers, image, state, ports, Compose projects | `docker ps -a` and container labels |
+| Swarm: services, replicas, image | `docker service ls` (manager only) |
+| Kubernetes: deployments, replicas, pods | `kubectl` or `k3s kubectl` |
+| Accepted SSH logins | `journalctl` or `/var/log/auth.log`, `/var/log/secure` |
+| SSH configuration | `sshd -T` |
+| Pending updates and reboot status | `apt-get -s upgrade` or `dnf check-update` (once per hour) |
+| CPU, memory, disk, load, uptime | `/proc` |
+| Rejected SSH logins (24 h, by IP) and currently banned IPs | `journalctl`/`auth.log`, `fail2ban-client` |
+| Networks, private-network neighbors, routers, and connections to other servers | `ip addr`, `ip neigh`, `ip route`, `ss` |
 
 Internet connections are included in reports only when the other
 endpoint is a registered server (the dashboard sends the list of IPs to
@@ -348,29 +325,17 @@ The agent runs as root because `ufw status`, `fail2ban-client`, and
 `sshd -T` require it. To see exactly what it sends, run
 `sentinela-agent -once`.
 
-## Security score (0--100)
+## Security score (0–100)
 
-  -----------------------------------------------------------------------
-  Check                                                         Deduction
-  ------------------------------ ----------------------------------------
-  No active firewall                                                   25
-
-  No active fail2ban                                                   20
-
-  SSH allows password login                                            15
-
-  Sensitive port (MySQL,                   15 (5 if a firewall is active)
-  PostgreSQL, Redis, MongoDB,    
-  Docker API, etc.) listening on 
-  all interfaces                 
-
-  SSH allows root login with a                                         10
-  password                       
-
-  Pending security updates                                             10
-
-  Reboot pending                                                        5
-  -----------------------------------------------------------------------
+| Check | Deduction |
+|---|---|
+| No active firewall | 25 |
+| No active fail2ban | 20 |
+| SSH allows password login | 15 |
+| Sensitive port (MySQL, PostgreSQL, Redis, MongoDB, Docker API, etc.) listening on all interfaces | 15 (5 if a firewall is active) |
+| SSH allows root login with a password | 10 |
+| Pending security updates | 10 |
+| Reboot pending | 5 |
 
 Weights are defined in `internal/server/score.go`.
 

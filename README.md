@@ -1,5 +1,7 @@
 # Sentinela
 
+[🇧🇷 Português](README.md) | [🇺🇸 English](README.en.md)
+
 Painel para guardar os acessos SSH dos seus servidores, validar cada acesso no cadastro,
 acompanhar quem entrou e quando, e ver a situação de segurança de cada máquina.
 
