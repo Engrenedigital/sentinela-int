@@ -740,6 +740,13 @@ func (a *App) connectAndSetup(s *Server, p connParams, in serverInput) (warnings
 }
 
 func (a *App) hCreate(w http.ResponseWriter, r *http.Request) {
+	// O painel guarda acesso root: nenhum servidor entra antes do 2FA.
+	var totp bool
+	a.store.View(func(d *Data) { totp = d.Admin != nil && d.Admin.TOTPEnabled })
+	if !totp {
+		writeErr(w, 422, "Ligue o 2FA (Configurações) antes de cadastrar servidores.")
+		return
+	}
 	var in serverInput
 	if !readJSON(w, r, &in, 1<<20) {
 		return
