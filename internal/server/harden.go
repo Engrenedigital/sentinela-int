@@ -152,8 +152,13 @@ func (a *App) hGenKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c2.Close()
-	// Tira do authorized_keys as chaves antigas geradas pelo painel para este servidor.
-	sshRun(c2, `f=~/.ssh/authorized_keys; t=$(mktemp) && { grep -v -e ' `+tag+`$' "$f"; echo '`+line+`'; } > "$t" && cat "$t" > "$f"; rm -f "$t"`, nil, 15*time.Second)
+	// Tira do authorized_keys as chaves antigas geradas pelo painel para este servidor e a
+	// chave única do painel: ela abre todos os servidores, e este passou a ter a sua.
+	out, err := sshRun(c2, ownKeyScript(line, tag, a.panelPub), nil, 15*time.Second)
+	var warning string
+	if err != nil || !strings.Contains(out, "SENTINELA_OK") {
+		warning = "Atenção: a chave única do painel continua autorizada neste servidor; apague a linha \"sentinela-painel\" do ~/.ssh/authorized_keys."
+	}
 
 	now := time.Now().UTC()
 	fp := ssh.FingerprintSHA256(sshPub)
@@ -164,11 +169,23 @@ func (a *App) hGenKey(w http.ResponseWriter, r *http.Request) {
 			x.PassphraseEnc = ""
 			x.KeyPub, x.KeyFP, x.KeyCreatedAt = line, fp, &now
 			x.LastCheck = &Check{Time: now, OK: true, Info: "login com a chave gerada"}
-			d.addEvent(Event{ServerID: x.ID, Kind: "admin", IP: a.clientIP(r), Detail: "Chave SSH gerada e validada (" + fp + ")"})
+			d.addEvent(Event{ServerID: x.ID, Kind: "admin", IP: a.clientIP(r), Detail: strings.TrimSpace("Chave SSH gerada e validada (" + fp + "). " + warning)})
 		}
 	})
 	a.notify("ssh_change", "🔐 "+s.Name+": chave SSH nova gerada e validada")
-	writeJSON(w, 200, map[string]string{"key_fp": fp})
+	writeJSON(w, 200, map[string]string{"key_fp": fp, "warning": warning})
+}
+
+// ownKeyScript deixa no authorized_keys só a chave nova deste servidor no lugar das antigas
+// dele e da chave única do painel (comparada pelo material, não pelo comentário).
+// Imprime SENTINELA_OK só se a chave do painel saiu mesmo.
+func ownKeyScript(line, tag, panelPub string) string {
+	panel := "sentinela-sem-chave-do-painel"
+	if f := strings.Fields(panelPub); len(f) >= 2 {
+		panel = f[1] // base64: seguro dentro de aspas simples
+	}
+	return `f=~/.ssh/authorized_keys; t=$(mktemp) && { grep -v -e ' ` + tag + `$' "$f" | grep -vF -e '` + panel + `'; echo '` + line + `'; } > "$t" && cat "$t" > "$f"; rm -f "$t"; ` +
+		`grep -qF -e '` + panel + `' "$f" || echo SENTINELA_OK`
 }
 
 // authorizeKey acrescenta uma linha ao ~/.ssh/authorized_keys do usuário (idempotente).

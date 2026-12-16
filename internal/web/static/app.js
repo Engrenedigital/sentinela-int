@@ -531,7 +531,7 @@ function hardenSection(s, wrap, msgBox) {
 
   const genBtn = h('button', { class: 'btn small', onclick: () => run(genBtn, 'Gerando e testando…', async () => {
     const r = await api('POST', '/api/servers/' + s.id + '/genkey');
-    return 'Chave criada, gravada no servidor e testada. O painel agora entra com ela (' + r.key_fp + ').';
+    return 'Chave criada, gravada no servidor e testada. O painel agora entra com ela (' + r.key_fp + ').' + (r.warning ? ' ' + r.warning : ' A chave única do painel saiu deste servidor.');
   }) }, s.key_fp ? 'Gerar nova chave' : 'Gerar chave e validar');
 
   const ipBtn = h('button', { class: 'btn small', onclick: () => run(ipBtn, 'Liberando…', async () => {
