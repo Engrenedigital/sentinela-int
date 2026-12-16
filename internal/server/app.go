@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"log"
 	"net/http"
@@ -1239,8 +1240,9 @@ func (a *App) publicPeers() []string {
 	return uniq(out)
 }
 
-// MasterKeyFromEnv lê a chave mestra da variável de ambiente ou, na falta dela,
-// de um arquivo na pasta de dados (criado no primeiro uso).
+// MasterKeyFromEnv lê a chave mestra da variável de ambiente ou, na falta dela, de um
+// arquivo que já exista na pasta de dados. Nunca cria o arquivo: chave e credenciais
+// cifradas no mesmo volume vazariam juntas num backup.
 func MasterKeyFromEnv(dataDir string) ([]byte, error) {
 	if v := strings.TrimSpace(os.Getenv("SENTINELA_MASTER_KEY")); v != "" {
 		key, err := base64.StdEncoding.DecodeString(v)
@@ -1249,24 +1251,19 @@ func MasterKeyFromEnv(dataDir string) ([]byte, error) {
 		}
 		return key, nil
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	raw, err := os.ReadFile(filepath.Join(dataDir, "master.key"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errors.New("defina SENTINELA_MASTER_KEY (gere com: openssl rand -base64 32) e guarde uma cópia fora do servidor")
+	}
+	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dataDir, "master.key")
-	if raw, err := os.ReadFile(path); err == nil {
-		key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
-		if err != nil || len(key) != 32 {
-			return nil, errInvalidKey
-		}
-		return key, nil
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(key) != 32 {
+		return nil, errInvalidKey
 	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
-	log.Printf("AVISO: SENTINELA_MASTER_KEY não definida; chave criada em %s. "+
-		"Para produção, defina a variável e guarde a chave fora da pasta de dados.", path)
-	return key, os.WriteFile(path, []byte(base64.StdEncoding.EncodeToString(key)+"\n"), 0o600)
+	log.Print("AVISO: usando a chave mestra guardada na pasta de dados; mova para SENTINELA_MASTER_KEY.")
+	return key, nil
 }
 
 // versionedIndex acrescenta ?v=<hash> aos .js e .css locais do index.html.

@@ -20,6 +20,7 @@ build: deps vendor
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/agents/sentinela-agent-linux-amd64 ./cmd/agent
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/agents/sentinela-agent-linux-arm64 ./cmd/agent
 
+# Exporte SENTINELA_MASTER_KEY antes (openssl rand -base64 32).
 run: build
 	SENTINELA_AGENT_DIR=bin/agents SENTINELA_PUBLIC_URL=http://localhost:8080 bin/sentinela
 
