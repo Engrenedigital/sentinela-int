@@ -306,6 +306,7 @@ func TestSegurancaTerminalFechaSemSessao(t *testing.T) {
 
 	// logout seguido de nova tecla: o comando não chega ao servidor
 	sid := a.sess.create()
+	a.sess.elevate(sid)
 	ws := abrirTerminal(t, srv.URL, sid)
 	ws.send(`{"t":"i","d":"antes\n"}`)
 	if !ws.readUntil("EXEC:antes", 5*time.Second) {
@@ -324,6 +325,7 @@ func TestSegurancaTerminalFechaSemSessao(t *testing.T) {
 
 	// sessão expira com o terminal parado: a conferência periódica fecha a conexão
 	sid2 := a.sess.create()
+	a.sess.elevate(sid2)
 	ws2 := abrirTerminal(t, srv.URL, sid2)
 	ws2.send(`{"t":"i","d":"ok2\n"}`)
 	if !ws2.readUntil("EXEC:ok2", 5*time.Second) {

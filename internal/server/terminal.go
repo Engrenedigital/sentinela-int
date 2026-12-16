@@ -80,6 +80,12 @@ func (a *App) hTerminal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origem recusada", http.StatusForbidden)
 		return
 	}
+	// Terminal é root no servidor: um cookie roubado não basta, exige a senha há pouco
+	// (POST /api/elevate).
+	if !a.sess.elevated(sid) {
+		http.Error(w, "confirme a senha do painel", http.StatusForbidden)
+		return
+	}
 	q := r.URL.Query()
 	s, ok := a.getServer(q.Get("server"))
 	if !ok {

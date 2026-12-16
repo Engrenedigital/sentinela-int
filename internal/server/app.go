@@ -156,6 +156,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/notify", a.authed(a.hNotifySave))
 	mux.HandleFunc("POST /api/notify/test", a.authed(a.hNotifyTest))
 	mux.HandleFunc("POST /api/agent/report", a.hReport)
+	mux.HandleFunc("POST /api/elevate", a.authed(a.hElevate))
 	mux.HandleFunc("GET /ws/terminal", a.hTerminal)
 
 	static, _ := fs.Sub(web.Files, "static")
@@ -339,6 +340,15 @@ func (a *App) confirmOrElevated(w http.ResponseWriter, r *http.Request, pw strin
 		return false
 	}
 	return true
+}
+
+// hElevate confirma a senha antes de ações que não passam por um POST próprio (o terminal).
+func (a *App) hElevate(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Password string }
+	if !readJSON(w, r, &in, 1<<12) || !a.confirmOrElevated(w, r, in.Password) {
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) checkAdminPassword(pw string) bool {
