@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"time"
 
@@ -22,6 +23,20 @@ type config struct {
 	URL      string `json:"url"`      // endereço do painel, ex.: https://painel.exemplo.com
 	Token    string `json:"token"`    // token exclusivo deste servidor
 	Interval int    `json:"interval"` // segundos entre envios
+}
+
+// checkURL recusa enviar o token sem TLS. http:// só para a própria máquina (desenvolvimento).
+func checkURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err == nil && u.Scheme == "https" {
+		return nil
+	}
+	if err == nil && u.Scheme == "http" {
+		if ip, e := netip.ParseAddr(u.Hostname()); u.Hostname() == "localhost" || (e == nil && ip.IsLoopback()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("endereço do painel %q recusado: use https://", raw)
 }
 
 func main() {
@@ -50,12 +65,19 @@ func main() {
 	if err := json.Unmarshal(raw, &cfg); err != nil || cfg.URL == "" || cfg.Token == "" {
 		log.Fatalf("configuração inválida em %s (url e token são obrigatórios)", *cfgPath)
 	}
+	if err := checkURL(cfg.URL); err != nil {
+		log.Fatal(err)
+	}
 	if cfg.Interval < 15 {
 		cfg.Interval = 60
 	}
 	log.Printf("sentinela-agent %s enviando para %s a cada %ds", agent.Version, cfg.URL, cfg.Interval)
 
-	client := &http.Client{Timeout: 25 * time.Second}
+	client := &http.Client{
+		Timeout: 25 * time.Second,
+		// Um redirecionamento para http:// levaria o token junto.
+		CheckRedirect: func(req *http.Request, _ []*http.Request) error { return checkURL(req.URL.String()) },
+	}
 	for {
 		rep := col.Collect()
 		body, _ := json.Marshal(rep)
