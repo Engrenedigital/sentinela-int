@@ -84,7 +84,7 @@ func (d *Data) nodeExists(id string) bool {
 	if strings.HasPrefix(id, "ip:") {
 		return reNodeID.MatchString(id)
 	}
-	if d.server(id) != nil {
+	if d.server(id) != nil || d.hosting(id) != nil {
 		return true
 	}
 	for _, s := range d.canvas().Services {

@@ -310,3 +310,18 @@ table.upd td.mono { white-space: nowrap; font-size: 12px; }
 table.upd td:nth-child(2) { text-align: left; }
 @media (max-width: 600px) { table.upd td:nth-child(3), table.upd th:nth-child(3), table.upd td:nth-child(5), table.upd th:nth-child(5) { display: none; } table.upd td.mono { white-space: normal; overflow-wrap: anywhere; } }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Hospedagens e sites */
+.side-icon.hosting { color: #e879b9; }
+.site-bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-bottom: 10px; }
+.site-bar input[type=search] { flex: 1 1 220px; width: auto; }
+.site-bar .check { margin: 0; }
+table.sites { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.sites th, table.sites td { text-align: left; vertical-align: top; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+table.sites td:nth-child(2) { overflow-wrap: anywhere; }
+table.sites summary { cursor: pointer; }
+.site-det { display: grid; gap: 6px; padding: 8px 0 2px; }
+.site-det .chip { display: inline-block; margin: 2px 4px 2px 0; }
+table.sites th { width: auto; }
+table.sites th:nth-child(1) { width: 34px; } table.sites th:nth-child(2) { width: 36%; } table.sites th:nth-child(3) { width: 52px; } table.sites th:nth-child(5) { width: 96px; }
+table.sites a { color: var(--accent); }

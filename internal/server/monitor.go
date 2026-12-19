@@ -14,6 +14,7 @@ func (a *App) monitorLoop() {
 		a.checkAgents()
 		if tick%4 == 0 { // a cada 2 min, testa a porta SSH de quem não tem agente
 			a.checkPorts()
+			a.scanDue()
 		}
 	}
 }

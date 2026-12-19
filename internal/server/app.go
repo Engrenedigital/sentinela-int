@@ -141,6 +141,13 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/servers/{id}/reopen", a.authed(a.hReopen))
 	mux.HandleFunc("POST /api/servers/{id}/people", a.authed(a.hPeopleAdd))
 	mux.HandleFunc("POST /api/servers/{id}/people/{pid}/delete", a.authed(a.hPeopleDel))
+	mux.HandleFunc("GET /api/hostings", a.authed(a.hHostings))
+	mux.HandleFunc("POST /api/hostings", a.authed(a.hHostingCreate))
+	mux.HandleFunc("GET /api/hostings/{id}", a.authed(a.hHosting))
+	mux.HandleFunc("DELETE /api/hostings/{id}", a.authed(a.hHostingDelete))
+	mux.HandleFunc("POST /api/hostings/{id}/scan", a.authed(a.hHostingScan))
+	mux.HandleFunc("POST /api/hostings/{id}/update", a.authed(a.hHostingUpdate))
+	mux.HandleFunc("GET /api/hostings/{id}/status", a.authed(a.hHostingStatus))
 	mux.HandleFunc("GET /api/events", a.authed(a.hEvents))
 	mux.HandleFunc("GET /api/netmap", a.authed(a.hNetMap))
 	mux.HandleFunc("PUT /api/canvas/pos", a.authed(a.hCanvasPos))
@@ -1276,7 +1283,7 @@ func versionedIndex(static fs.FS) []byte {
 		return []byte("index.html ausente")
 	}
 	out := string(page)
-	for _, name := range []string{"app.js", "canvas.js", "style.css", "vendor/xterm.js", "vendor/xterm.css", "vendor/addon-fit.js", "vendor/qrcode.js"} {
+	for _, name := range []string{"app.js", "canvas.js", "hosting.js", "style.css", "vendor/xterm.js", "vendor/xterm.css", "vendor/addon-fit.js", "vendor/qrcode.js"} {
 		raw, err := fs.ReadFile(static, name)
 		if err != nil {
 			continue

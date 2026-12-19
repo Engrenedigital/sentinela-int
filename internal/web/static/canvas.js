@@ -15,7 +15,10 @@ Object.assign(SVC_ICONS, {
   gpu: 'M4 7h16v10H4z M8 7V4 M12 7V4 M16 7V4 M8 20v-3 M12 20v-3 M16 20v-3 M8 10h8v4H8z',
   proxy: 'M4 12h6 M14 12h6 M10 8l4 4-4 4 M4 6v12 M20 6v12',
 });
-Object.assign(SVC_COLOR, { cloud: '#f6821f', gpu: '#a371f7', proxy: '#4cc2ff' });
+Object.assign(SVC_ICONS, { hosting: 'M3 5h14v11H3z M3 9h14 M7 19h14V8' });
+const HOST_COLOR = '#e879b9';
+const HOST_LABEL = { hostinger: 'Hostinger', hostgator: 'HostGator', cpanel: 'cPanel', outra: 'Hospedagem' };
+Object.assign(SVC_COLOR, { hosting: HOST_COLOR, cloud: '#f6821f', gpu: '#a371f7', proxy: '#4cc2ff' });
 
 // Estado da tela.
 //   data     resposta de /api/netmap (o que os agentes viram + o "canvas" salvo)
@@ -28,7 +31,7 @@ Object.assign(SVC_COLOR, { cloud: '#f6821f', gpu: '#a371f7', proxy: '#4cc2ff' })
 //   ctrOpen  servidores com os containers expandidos no mapa (lembrado no navegador)
 //   ctrFold  grupos de containers recolhidos no painel;  ctrSearch: busca na lista
 //   live     containers relidos por SSH depois de uma ação {id: {at, list}}: valem até o agente enviar algo mais novo
-const map = { data: null, net: '', search: '', selected: null, linking: null, view: null, pos: {}, dirtyPos: {}, pinned: new Set(),
+const map = { data: null, hostings: [], net: '', search: '', selected: null, linking: null, view: null, pos: {}, dirtyPos: {}, pinned: new Set(),
   ctr: null, ctrOpen: new Set(), ctrFold: new Set(), ctrSearch: '', live: {} };
 try { map.ctrOpen = new Set(JSON.parse(localStorage.getItem('sentinela-ctr') || '[]')); } catch (e) { /* sem storage: tudo recolhido */ }
 
@@ -46,6 +49,7 @@ function showDashboard() {
     h('button', { class: 'btn primary', type: 'button', 'aria-haspopup': 'menu', onclick: e => e.currentTarget.parentElement.classList.toggle('open') }, '+ Adicionar'),
     h('div', { class: 'menu-list', role: 'menu' },
       h('button', { role: 'menuitem', onclick: () => { closeMenus(); serverForm(); } }, icon2('server'), ' Servidor (com SSH)'),
+      h('button', { role: 'menuitem', onclick: () => { closeMenus(); hostingForm(); } }, icon2('hosting'), ' Hospedagem (sites WordPress)'),
       h('button', { role: 'menuitem', onclick: () => { closeMenus(); serviceModal(); } }, icon2('db'), ' Serviço (banco, API, CDN…)'),
       h('button', { role: 'menuitem', onclick: () => { closeMenus(); groupModal(); } }, icon2('cloud'), ' Rede (VPC, overlay, borda…)'),
       h('button', { role: 'menuitem', onclick: () => { closeMenus(); startLinking(); } }, icon2('app'), ' Conexão entre dois nós')));
@@ -65,8 +69,8 @@ function showDashboard() {
   applyIPs();
   refresh = async () => {
     try {
-      const [srv, m] = await Promise.all([api('GET', '/api/servers'), api('GET', '/api/netmap')]);
-      servers = srv; map.data = m;
+      const [srv, m, hs] = await Promise.all([api('GET', '/api/servers'), api('GET', '/api/netmap'), api('GET', '/api/hostings')]);
+      servers = srv; map.data = m; map.hostings = hs;
       for (const s of servers) {
         const l = map.live[s.id], got = s.report ? new Date(s.report.collected_at).getTime() : Infinity;
         if (!l) continue;
@@ -96,7 +100,8 @@ function drawStats() {
     h('span', { class: 'stat' }, h('b', null, servers.length), 'servidores'),
     h('span', { class: 'stat' }, h('b', { class: 'ok' }, on), 'no ar'),
     h('span', { class: 'stat' }, h('b', { class: off ? 'bad' : '' }, off), 'fora do ar'),
-    avg != null ? h('span', { class: 'stat' }, h('b', null, avg), 'segurança média') : null);
+    avg != null ? h('span', { class: 'stat' }, h('b', null, avg), 'segurança média') : null,
+    map.hostings.length ? h('span', { class: 'stat' }, h('b', null, map.hostings.reduce((a, x) => a + x.total, 0)), 'sites') : null);
 }
 
 // ---------- modelo: junta o que os agentes viram com o que o usuário desenhou ----------
@@ -110,6 +115,7 @@ function model() {
   const nodes = new Map();
   m.nodes.forEach(n => nodes.set(n.id, { ...n, type: n.known ? 'server' : 'ghost', kind: n.known ? 'server' : 'unknown' }));
   c.services.forEach(s => nodes.set(s.id, { id: s.id, name: s.name, type: 'service', kind: s.kind, ips: s.host ? [s.host] : [], networks: [], svc: s }));
+  map.hostings.forEach(x => nodes.set(x.id, { id: x.id, name: x.name, type: 'hosting', kind: 'hosting', ips: [], networks: [], host: x }));
   // Redes: grupos com nome + redes privadas descobertas (CIDR) que nenhum grupo assumiu.
   const groups = c.groups.map(g => ({ ...g, color: g.color || GROUP_COLOR[g.kind], named: true }));
   const claimed = new Set(groups.map(g => g.cidr).filter(Boolean));
@@ -152,6 +158,8 @@ function drawChips() {
 // ---------- desenho ----------
 
 const NODE_R = 30;
+const TYPE_ORDER = { server: 0, hosting: 1, service: 2, ghost: 3 };
+const HEX = [0, 1, 2, 3, 4, 5].map(i => [Math.sin(i * Math.PI / 3), -Math.cos(i * Math.PI / 3)].map(v => (v * (NODE_R + 4)).toFixed(1)).join(',')).join(' ');
 // Posições: o que o usuário arrastou fica onde ele pôs. O resto é arrumado por rede: cada
 // rede é um bloco; dentro dele, colunas por "camada" (quem conecta à esquerda, quem recebe à
 // direita), para as ligações correrem num sentido só e não cruzarem por cima dos nós.
@@ -192,7 +200,7 @@ function autoLayout(nodes, groups, edges) {
       ox = x; oy = y; x += w + GAP; rowH = Math.max(rowH, hgt);
     }
     keys.forEach((k, ci) => {
-      const list = cols.get(k).sort((a, b) => (a.type === 'server' ? 0 : a.type === 'service' ? 1 : 2) - (b.type === 'server' ? 0 : b.type === 'service' ? 1 : 2) || a.name.localeCompare(b.name));
+      const list = cols.get(k).sort((a, b) => TYPE_ORDER[a.type] - TYPE_ORDER[b.type] || a.name.localeCompare(b.name));
       const colH = list.length * RH;
       list.forEach((n, i) => { map.pos[n.id] = { x: ox + ci * CW, y: oy + (hgt - colH) / 2 + i * RH }; });
     });
@@ -269,19 +277,22 @@ function drawMap() {
   const stColor = { online: 'var(--ok)', offline: 'var(--bad)', pending: 'var(--warn)', no_agent: 'var(--muted)' };
   [...nodes.values()].filter(n => shown.has(n.id)).forEach(n => {
     const p = map.pos[n.id], s = servers.find(x => x.id === n.id);
-    const ring = n.type === 'server' ? stColor[n.status] : n.type === 'service' ? (SVC_COLOR[n.kind] || 'var(--accent)') : 'var(--line)';
+    const ring = n.type === 'server' ? stColor[n.status] : n.type === 'hosting' ? HOST_COLOR : n.type === 'service' ? (SVC_COLOR[n.kind] || 'var(--accent)') : 'var(--line)';
     const score = s && s.score ? s.score.value : null;
     const g = sv('g', { class: 'mnode ' + n.type + (map.selected === n.id ? ' sel' : '') + (map.linking && map.linking.from === n.id ? ' from' : ''),
       transform: `translate(${p.x},${p.y})`, tabindex: 0, role: 'button', 'data-fk': 'n:' + n.id, 'aria-label': n.name + (n.status ? ', ' + STATUS[n.status] : '') },
       sv('title', null, n.type === 'ghost' ? 'Máquina vista na rede, não cadastrada' : n.name),
       sv('circle', { r: NODE_R + 6, class: 'halo' }),
-      n.type === 'service' ? sv('rect', { x: -NODE_R, y: -NODE_R, width: NODE_R * 2, height: NODE_R * 2, rx: 14, class: 'body', style: 'stroke:' + ring })
+      n.type === 'hosting' ? sv('polygon', { points: HEX, class: 'body', style: 'stroke:' + ring })
+        : n.type === 'service' ? sv('rect', { x: -NODE_R, y: -NODE_R, width: NODE_R * 2, height: NODE_R * 2, rx: 14, class: 'body', style: 'stroke:' + ring })
         : sv('circle', { r: NODE_R, class: 'body', style: 'stroke:' + ring }),
-      svIcon(n.type === 'server' ? 'server' : n.type === 'ghost' ? 'unknown' : n.kind, 0, 0, 26, n.type === 'ghost' ? 'var(--muted)' : 'var(--text)'),
+      svIcon(n.type === 'server' ? 'server' : n.type === 'ghost' ? 'unknown' : n.kind, 0, 0, 26, n.type === 'ghost' ? 'var(--muted)' : n.type === 'hosting' ? HOST_COLOR : 'var(--text)'),
       n.type === 'server' && n.status === 'online' ? sv('circle', { cx: 22, cy: -22, r: 5, class: 'live' }) : null,
       score != null ? sv('g', { class: 'badge ' + scoreClass(score) }, sv('rect', { x: 14, y: 14, width: 28, height: 18, rx: 9 }), sv('text', { x: 28, y: 27 }, score)) : null,
+      n.type === 'hosting' && n.host.pending ? sv('g', { class: 'badge mid' }, sv('title', null, n.host.pending + ' sites com atualização pendente'), sv('rect', { x: 14, y: 14, width: 32, height: 18, rx: 9 }), sv('text', { x: 30, y: 27 }, n.host.pending)) : null,
       sv('text', { y: NODE_R + 20, class: 'mname' }, n.type === 'ghost' ? 'não cadastrada' : n.name),
       n.ips && n.ips[0] ? sv('text', { y: NODE_R + 35, class: 'mip ip', 'data-ip': n.ips[0] }, showIPs ? n.ips[0] : ipMask(n.ips[0]))
+        : n.type === 'hosting' ? sv('text', { y: NODE_R + 35, class: 'mip' }, n.host.total ? n.host.total + ' sites' : HOST_LABEL[n.host.provider] || 'Hospedagem')
         : n.type === 'service' ? sv('text', { y: NODE_R + 35, class: 'mip' }, KIND_LABEL[n.kind] || n.kind) : null);
     makeDraggable(g, n, svg);
     g.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); nodeClick(n); } });
@@ -485,7 +496,7 @@ function drawSide() {
   const head = h('div', { class: 'side-head' },
     h('div', { class: 'side-icon ' + n.type }, svgIcon(n.type === 'server' ? 'server' : n.type === 'ghost' ? 'unknown' : n.kind)),
     h('div', { class: 'side-title' }, h('h2', null, n.type === 'ghost' ? 'Máquina não cadastrada' : n.name),
-      h('div', { class: 'muted' }, n.type === 'server' ? 'Servidor' : n.type === 'service' ? KIND_LABEL[n.kind] || 'Serviço' : 'Vista na rede pelos agentes')),
+      h('div', { class: 'muted' }, n.type === 'server' ? 'Servidor' : n.type === 'hosting' ? 'Hospedagem · ' + (HOST_LABEL[n.host.provider] || '') : n.type === 'service' ? KIND_LABEL[n.kind] || 'Serviço' : 'Vista na rede pelos agentes')),
     h('button', { class: 'x', 'aria-label': 'Fechar painel', onclick: () => { map.selected = null; drawSide(); drawMap(); } }, '×'));
   const connList = h('div', { class: 'side-sec' }, h('h4', null, 'Conexões (' + conns.length + ')'),
     conns.length ? h('ul', { class: 'conn-list' }, conns.map(e => h('li', { onclick: () => linkInfo(e, nodes) },
@@ -500,6 +511,8 @@ function drawSide() {
     if (c) { fill(side, containerSide(s, c)); applyIPs(); return; }
     map.ctr = null;
     fill(side, head, s ? serverSide(s) : null, connList, netBlock);
+  } else if (n.type === 'hosting') {
+    fill(side, head, hostingSide(n.host), connList, netBlock);
   } else if (n.type === 'service') {
     const sv0 = n.svc;
     fill(side, head,
