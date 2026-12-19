@@ -91,13 +91,14 @@ type Event struct {
 }
 
 type Data struct {
-	Admin       *Admin    `json:"admin"`
-	PanelKeyEnc string    `json:"panel_key_enc"`
-	Servers     []*Server `json:"servers"`
-	Events      []Event   `json:"events"`
-	NextEventID int64     `json:"next_event_id"`
-	Notify      *Notify   `json:"notify,omitempty"`
-	Canvas      *Canvas   `json:"canvas,omitempty"` // desenho do mapa (posições, serviços, conexões, redes)
+	Admin       *Admin      `json:"admin"`
+	PanelKeyEnc string      `json:"panel_key_enc"`
+	Servers     []*Server   `json:"servers"`
+	Events      []Event     `json:"events"`
+	NextEventID int64       `json:"next_event_id"`
+	Notify      *Notify     `json:"notify,omitempty"`
+	Mail        *MailConfig `json:"mail,omitempty"`   // SMTP do 2FA por e-mail (senha cifrada)
+	Canvas      *Canvas     `json:"canvas,omitempty"` // desenho do mapa (posições, serviços, conexões, redes)
 }
 
 const maxEvents = 5000

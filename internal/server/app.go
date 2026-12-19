@@ -56,6 +56,10 @@ type App struct {
 	newIPMu     sync.Mutex
 	newIPSent   map[string][]time.Time // id do servidor + tipo -> notificações recentes vindas do agente
 	termRecheck time.Duration          // intervalo da conferência de sessão no terminal (0 = terminalRecheck)
+	mailMu      sync.Mutex
+	mailCode    *mailCode   // código de 2FA por e-mail ativo (só o hash)
+	mailSent    []time.Time // envios recentes (limite por hora)
+	mailSend    mailSender  // nil = SMTP de verdade (testes trocam)
 }
 
 func randRead(b []byte) (int, error) { return rand.Read(b) }
@@ -155,6 +159,10 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/notify", a.authed(a.hNotifySave))
 	mux.HandleFunc("POST /api/notify/test", a.authed(a.hNotifyTest))
 	mux.HandleFunc("POST /api/agent/report", a.hReport)
+	mux.HandleFunc("GET /api/mail", a.authed(a.hMailGet))
+	mux.HandleFunc("PUT /api/mail", a.authed(a.hMailSave))
+	mux.HandleFunc("POST /api/mail/verify", a.authed(a.hMailVerify))
+	mux.HandleFunc("POST /api/login/email-code", csrf(a.hLoginMailCode))
 	mux.HandleFunc("GET /ws/terminal", a.hTerminal)
 
 	static, _ := fs.Sub(web.Files, "static")
@@ -215,7 +223,8 @@ func (a *App) hState(w http.ResponseWriter, r *http.Request) {
 		setup = d.Admin == nil
 		totp = d.Admin != nil && d.Admin.TOTPEnabled
 	})
-	writeJSON(w, 200, map[string]any{"setup_needed": setup, "authed": a.sessionOK(r), "totp_enabled": totp})
+	_, mail := a.mailReady()
+	writeJSON(w, 200, map[string]any{"setup_needed": setup, "authed": a.sessionOK(r), "totp_enabled": totp, "email_2fa": totp && mail})
 }
 
 func (a *App) setCookie(w http.ResponseWriter, r *http.Request) {
@@ -282,6 +291,9 @@ func (a *App) hLogin(w http.ResponseWriter, r *http.Request) {
 			secret, err := a.vault.Open(adm.TOTPEnc, "totp")
 			step, match := totpMatch(secret, strings.TrimSpace(in.Code))
 			ok = err == nil && match && a.claimTOTPStep(step)
+			if !ok { // alternativa: código enviado por e-mail (se configurado e verificado)
+				ok = a.checkMailCode(in.Code, mailLogin, ip)
+			}
 		}
 		return ok
 	})

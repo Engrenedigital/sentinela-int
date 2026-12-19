@@ -185,7 +185,7 @@ async function boot() {
   try { st = await (await fetch('/api/state')).json(); }
   catch (e) { fill(app, h('div', { class: 'center' }, h('div', { class: 'box' }, 'Painel indisponível. Recarregue a página.'))); return; }
   if (st.setup_needed) return showSetup();
-  if (!st.authed) return showLogin(st.totp_enabled);
+  if (!st.authed) return showLogin(st.totp_enabled, st.email_2fa);
   showDashboard();
 }
 
@@ -217,12 +217,20 @@ function showSetup() {
   });
 }
 
-function showLogin(totp) {
+function showLogin(totp, email) {
   const pw = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6 });
+  const mailBtn = h('button', { class: 'btn small', type: 'button', onclick: async () => {
+    if (!pw.value) { toast('Digite a senha primeiro.', true); pw.focus(); return; }
+    mailBtn.disabled = true;
+    try { const r = await api('POST', '/api/login/email-code', { password: pw.value }); toast('Código enviado para ' + r.sent_to + '. Vale 10 minutos.'); code.focus(); }
+    catch (e) { toast(e.message, true); }
+    mailBtn.disabled = false;
+  } }, 'Receber código por e-mail');
   authBox('Sentinela', 'Entre para gerenciar seus servidores.', [
     h('label', { class: 'field' }, h('span', null, 'Senha'), pw),
-    totp ? h('label', { class: 'field' }, h('span', null, 'Código do autenticador (6 dígitos)'), code) : null,
+    totp ? h('label', { class: 'field' }, h('span', null, 'Código do autenticador ou do e-mail (6 dígitos)'), code) : null,
+    totp && email ? h('p', null, mailBtn) : null,
   ], 'Entrar', () => api('POST', '/api/login', { password: pw.value, code: code.value }));
 }
 
@@ -864,6 +872,65 @@ function notifyBox() {
   return box;
 }
 
+// 2FA por e-mail: alternativa ao app (não o substitui). Mudar pede senha + código do app.
+function mailBox() {
+  const box = h('div', null, 'Carregando…');
+  api('GET', '/api/mail').then(m => {
+    const c = m.config || {};
+    const host = h('input', { type: 'text', value: c.host || '', placeholder: 'smtp.gmail.com' });
+    const port = h('input', { type: 'number', value: c.port || 587, style: 'width:90px' });
+    const tls = h('select', null, h('option', { value: 'starttls' }, 'STARTTLS (587)'), h('option', { value: 'tls' }, 'TLS direto (465)'));
+    tls.value = c.tls || 'starttls';
+    const user = h('input', { type: 'text', value: c.user || '', autocomplete: 'off' });
+    const pass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: m.has_pass ? '(manter a atual)' : 'senha de app do provedor' });
+    const from = h('input', { type: 'email', value: c.from || '' });
+    const to = h('input', { type: 'email', value: c.to || '' });
+    const verify = h('div');
+    const status = c.host ? (c.verified ? h('span', { class: 'ok' }, '✓ Ativo para ' + c.to) : h('span', { class: 'warn' }, 'Aguardando o código de verificação enviado a ' + c.to)) : h('span', { class: 'muted' }, 'Desligado.');
+    const askVerify = () => {
+      const code = h('input', { type: 'text', inputmode: 'numeric', maxlength: 6, style: 'width:140px' });
+      fill(verify, h('form', { style: 'display:flex;gap:8px;align-items:end', onsubmit: async e => {
+        e.preventDefault();
+        try { await api('POST', '/api/mail/verify', { code: code.value }); toast('E-mail do 2FA verificado.'); fill(box, mailBox()); } catch (ex) { toast(ex.message, true); }
+      } }, h('label', { class: 'field', style: 'margin:0' }, h('span', null, 'Código que chegou no e-mail'), code), h('button', { class: 'btn primary' }, 'Verificar')));
+    };
+    if (c.host && !c.verified) askVerify();
+    const save = async off => {
+      const pw = await askPassword('E-mail do 2FA', 'Confirme a senha do painel.');
+      if (pw == null) return;
+      const code = await askCode('E-mail do 2FA', 'Código do app autenticador (o do e-mail não vale para mudar o próprio e-mail).');
+      if (code == null) return;
+      try {
+        await api('PUT', '/api/mail', off ? { host: '', password: pw, totp: code } : { host: host.value, port: +port.value, tls: tls.value, user: user.value, pass: pass.value, from: from.value, to: to.value, password: pw, totp: code });
+        if (off) { toast('2FA por e-mail desligado.'); fill(box, mailBox()); return; }
+        toast('Enviamos um código para o endereço. Digite-o para ativar.'); askVerify();
+      } catch (ex) { toast(ex.message, true); }
+    };
+    fill(box,
+      h('p', { class: 'muted' }, 'Alternativa ao app: o painel manda um código de 6 dígitos (vale 10 minutos, uma vez, 5 tentativas). O app continua valendo. ', status),
+      h('div', { class: 'row' }, h('label', { class: 'field', style: 'flex:2' }, h('span', null, 'Servidor SMTP'), host),
+        h('label', { class: 'field' }, h('span', null, 'Porta'), port), h('label', { class: 'field' }, h('span', null, 'Segurança'), tls)),
+      h('div', { class: 'row' }, h('label', { class: 'field' }, h('span', null, 'Usuário SMTP'), user), h('label', { class: 'field' }, h('span', null, 'Senha SMTP'), pass)),
+      h('div', { class: 'row' }, h('label', { class: 'field' }, h('span', null, 'Remetente'), from), h('label', { class: 'field' }, h('span', null, 'Enviar códigos para'), to)),
+      h('div', { style: 'display:flex;gap:8px' }, h('button', { class: 'btn primary', type: 'button', onclick: () => save(false) }, 'Salvar e enviar código de teste'),
+        c.host ? h('button', { class: 'btn danger', type: 'button', onclick: () => save(true) }, 'Desligar') : null),
+      verify);
+  }).catch(e => fill(box, h('div', { class: 'error' }, e.message)));
+  return box;
+}
+
+function askCode(title, text) {
+  return new Promise(resolve => {
+    const inp = h('input', { type: 'text', inputmode: 'numeric', maxlength: 6, autocomplete: 'one-time-code', style: 'width:140px' });
+    let done = false;
+    const finish = v => { if (!done) { done = true; resolve(v); close(); } };
+    const form = h('form', { onsubmit: e => { e.preventDefault(); finish(inp.value.trim()); } },
+      h('p', { class: 'muted' }, text), h('label', { class: 'field' }, h('span', null, 'Código do app'), inp),
+      h('button', { class: 'btn primary' }, 'Confirmar'));
+    const close = modal(title, form, { onClose: () => { if (!done) { done = true; resolve(null); } } });
+  });
+}
+
 async function settingsModal() {
   const box = h('div', null, 'Carregando…');
   modal('Configurações', box, { cls: 'wide' });
@@ -924,6 +991,7 @@ async function settingsModal() {
       h('tr', null, h('th', null, 'Agente disponível para'), h('td', null, (st.agent_archs || []).join(', ') || h('span', { class: 'bad' }, 'nenhum binário encontrado'))),
       h('tr', null, h('th', null, 'Alertas por Telegram'), h('td', null, st.telegram ? h('span', { class: 'ok' }, '✓ configurado') : 'não configurado (TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID)')))),
     h('h4', null, 'Avisos por WhatsApp (papi-go)'), notifyBox(),
+    h('h4', null, 'Código do 2FA por e-mail'), mailBox(),
     h('h4', null, 'Trocar a senha do painel'),
     h('form', { class: 'row', style: 'align-items:end', onsubmit: async e => {
       e.preventDefault();
