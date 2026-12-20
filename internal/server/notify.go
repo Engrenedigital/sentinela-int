@@ -38,8 +38,9 @@ var notifyKinds = []struct {
 	{"docker_change", "Ação em containers feita pelo painel (iniciar, parar, escalar, imagens…)", true},
 }
 
-// Notify guarda a integração com o papi-go (WhatsApp).
+// Notify guarda a integração de WhatsApp: papi-go (padrão) ou wuzapi.
 type Notify struct {
+	Provider     string          `json:"provider,omitempty"` // "" ou "papi" = papi-go; "wuzapi" = token da linha
 	PapiURL      string          `json:"papi_url"`
 	PapiInstance string          `json:"papi_instance"`
 	PapiKeyEnc   string          `json:"papi_key_enc,omitempty"`
@@ -114,41 +115,36 @@ func (a *App) sendTelegram(msg string) {
 	}
 }
 
-// sendWhatsApp envia o texto a cada destinatário pelo papi-go (POST /api/instances/{nome}/send-text).
+const providerWuzapi = "wuzapi"
+
+// sendWhatsApp envia o texto a cada destinatário pelo papi-go (POST /api/instances/{nome}/send-text)
+// ou pelo wuzapi (POST /chat/send/text, header token da linha, corpo {Phone, Body}).
 func (a *App) sendWhatsApp(n Notify, text string) error {
 	key, err := a.vault.Open(n.PapiKeyEnc, "papi_key")
 	if err != nil {
 		return err
 	}
 	endpoint := strings.TrimRight(n.PapiURL, "/") + "/api/instances/" + url.PathEscape(n.PapiInstance) + "/send-text"
+	if n.Provider == providerWuzapi {
+		endpoint = strings.TrimRight(n.PapiURL, "/") + "/chat/send/text"
+	}
 	c := http.Client{Timeout: 20 * time.Second, Transport: safeTransport}
 	var errs []string
 	for _, to := range n.Recipients {
-		body, _ := json.Marshal(map[string]string{"jid": to, "message": text})
+		var body []byte
+		if n.Provider == providerWuzapi {
+			body, _ = json.Marshal(map[string]string{"Phone": to, "Body": text})
+		} else {
+			body, _ = json.Marshal(map[string]string{"jid": to, "message": text})
+		}
 		req, _ := http.NewRequest("POST", endpoint, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("apikey", key)
-		resp, err := c.Do(req)
-		if err != nil {
-			errs = append(errs, to+": sem resposta do papi-go ("+strings.ReplaceAll(err.Error(), key, "***")+")")
-			continue
+		if n.Provider == providerWuzapi {
+			req.Header.Set("token", key)
+		} else {
+			req.Header.Set("apikey", key)
 		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
-		var out struct {
-			Success *bool  `json:"success"`
-			Error   string `json:"error"`
-			Message string `json:"message"`
-		}
-		json.Unmarshal(raw, &out)
-		if resp.StatusCode/100 != 2 || (out.Success != nil && !*out.Success) {
-			why := out.Error
-			if why == "" {
-				why = out.Message
-			}
-			if why == "" {
-				why = resp.Status
-			}
+		if why := postGateway(c, req, key); why != "" {
 			errs = append(errs, to+": "+why)
 		}
 	}
@@ -156,6 +152,34 @@ func (a *App) sendWhatsApp(n Notify, text string) error {
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// postGateway faz o pedido e devolve "" quando o gateway confirmou, ou o motivo da recusa
+// (sem a chave). Os dois gateways respondem {"success":bool,"error"|"message"}.
+func postGateway(c http.Client, req *http.Request, key string) string {
+	resp, err := c.Do(req)
+	if err != nil {
+		return "sem resposta do gateway (" + strings.ReplaceAll(err.Error(), key, "***") + ")"
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
+	var out struct {
+		Success *bool  `json:"success"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	json.Unmarshal(raw, &out)
+	if resp.StatusCode/100 == 2 && (out.Success == nil || *out.Success) {
+		return ""
+	}
+	why := out.Error
+	if why == "" {
+		why = out.Message
+	}
+	if why == "" {
+		why = resp.Status
+	}
+	return strings.ReplaceAll(why, key, "***")
 }
 
 // reportAlerts compara o relatório novo com o anterior e devolve [tipo, mensagem] do que piorou.
@@ -190,6 +214,7 @@ func reportAlerts(name string, old, cur *reportT) (out [][2]string) {
 // ---------- API das Configurações ----------
 
 type notifyView struct {
+	Provider     string          `json:"provider"`
 	PapiURL      string          `json:"papi_url"`
 	PapiInstance string          `json:"papi_instance"`
 	HasKey       bool            `json:"has_key"`
@@ -205,8 +230,11 @@ func (a *App) notifyView() notifyView {
 			n = *d.Notify
 		}
 	})
-	v := notifyView{PapiURL: n.PapiURL, PapiInstance: n.PapiInstance, HasKey: n.PapiKeyEnc != "",
+	v := notifyView{Provider: n.Provider, PapiURL: n.PapiURL, PapiInstance: n.PapiInstance, HasKey: n.PapiKeyEnc != "",
 		Recipients: n.Recipients, Kinds: map[string]bool{}}
+	if v.Provider == "" {
+		v.Provider = "papi"
+	}
 	if v.Recipients == nil {
 		v.Recipients = []string{}
 	}
@@ -221,6 +249,7 @@ func (a *App) hNotifyGet(w http.ResponseWriter, r *http.Request) { writeJSON(w, 
 
 func (a *App) hNotifySave(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		Provider     string          `json:"provider"`
 		PapiURL      string          `json:"papi_url"`
 		PapiInstance string          `json:"papi_instance"`
 		PapiKey      string          `json:"papi_key"` // vazio = manter a atual
@@ -233,6 +262,14 @@ func (a *App) hNotifySave(w http.ResponseWriter, r *http.Request) {
 	}
 	in.PapiURL, in.PapiInstance = strings.TrimRight(strings.TrimSpace(in.PapiURL), "/"), strings.TrimSpace(in.PapiInstance)
 	n := Notify{PapiURL: in.PapiURL, PapiInstance: in.PapiInstance, Kinds: map[string]bool{}, Recipients: []string{}}
+	switch strings.TrimSpace(in.Provider) {
+	case "", "papi":
+	case providerWuzapi:
+		n.Provider = providerWuzapi
+	default:
+		writeErr(w, 422, "Gateway inválido: use papi ou wuzapi.")
+		return
+	}
 	for _, k := range notifyKinds {
 		if v, ok := in.Kinds[k.Key]; ok {
 			n.Kinds[k.Key] = v
@@ -256,14 +293,16 @@ func (a *App) hNotifySave(w http.ResponseWriter, r *http.Request) {
 	if n.PapiURL != "" {
 		u, err := url.Parse(n.PapiURL)
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
-			writeErr(w, 422, "Endereço do papi-go inválido: use https, como https://papi.exemplo.com.br")
+			writeErr(w, 422, "Endereço do gateway inválido: use https, como https://papi.exemplo.com.br")
 			return
 		}
 		if ip, err := netip.ParseAddr(u.Hostname()); (err == nil && blockedDest(ip)) || strings.EqualFold(u.Hostname(), "localhost") {
-			writeErr(w, 422, "O endereço do papi-go não pode ser local (127.x, localhost) nem de metadados (169.254.x).")
+			writeErr(w, 422, "O endereço do gateway não pode ser local (127.x, localhost) nem de metadados (169.254.x).")
 			return
 		}
-		if !reInstance.MatchString(n.PapiInstance) {
+		if n.Provider == providerWuzapi {
+			n.PapiInstance = "" // o wuzapi identifica a linha pelo token
+		} else if !reInstance.MatchString(n.PapiInstance) {
 			writeErr(w, 422, "Informe o nome da instância (letras, números, _ . -).")
 			return
 		}
@@ -278,7 +317,7 @@ func (a *App) hNotifySave(w http.ResponseWriter, r *http.Request) {
 	})
 	// Com a sessão só, não dá para mandar a API key guardada para outro endereço nem
 	// silenciar alertas: os dois exigem a senha do painel (ou sessão elevada).
-	urlChanged := n.PapiURL != "" && n.PapiURL != cur.PapiURL && keyEnc != "" && strings.TrimSpace(in.PapiKey) == ""
+	urlChanged := n.PapiURL != "" && (n.PapiURL != cur.PapiURL || n.Provider != cur.Provider) && keyEnc != "" && strings.TrimSpace(in.PapiKey) == ""
 	var off []string
 	for _, k := range notifyKinds {
 		if cur.wants(k.Key) && !n.wants(k.Key) {
@@ -301,7 +340,7 @@ func (a *App) hNotifySave(w http.ResponseWriter, r *http.Request) {
 	if n.PapiURL == "" {
 		keyEnc = "" // integração desligada: não guarda a chave à toa
 	} else if keyEnc == "" {
-		writeErr(w, 422, "Informe a API key da instância.")
+		writeErr(w, 422, "Informe a API key da instância ou o token da linha.")
 		return
 	}
 	n.PapiKeyEnc = keyEnc
@@ -309,7 +348,7 @@ func (a *App) hNotifySave(w http.ResponseWriter, r *http.Request) {
 		d.Notify = &n
 		d.addEvent(Event{Kind: "admin", IP: a.clientIP(r), Detail: "Configuração de avisos por WhatsApp alterada"})
 		if n.PapiURL != cur.PapiURL {
-			d.addEvent(Event{Kind: "admin", IP: a.clientIP(r), Detail: "Endereço do papi-go alterado para " + n.PapiURL})
+			d.addEvent(Event{Kind: "admin", IP: a.clientIP(r), Detail: "Endereço do gateway de WhatsApp alterado para " + n.PapiURL})
 		}
 		if len(off) > 0 {
 			d.addEvent(Event{Kind: "admin", IP: a.clientIP(r), Detail: "Avisos desligados: " + strings.Join(off, ", ")})
@@ -326,11 +365,11 @@ func (a *App) hNotifyTest(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	if n.PapiURL == "" || len(n.Recipients) == 0 {
-		writeErr(w, 422, "Salve o endereço, a instância, a API key e pelo menos um número antes de testar.")
+		writeErr(w, 422, "Salve o endereço, a chave e pelo menos um número antes de testar.")
 		return
 	}
 	if err := a.sendWhatsApp(n, "🛡️ *Sentinela*\nTeste de aviso: a integração com o WhatsApp está funcionando."); err != nil {
-		writeErr(w, 422, "O papi-go recusou o envio: "+err.Error())
+		writeErr(w, 422, "O gateway recusou o envio: "+err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "sent": len(n.Recipients)})

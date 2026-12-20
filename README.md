@@ -221,7 +221,8 @@ painel, com IP de origem), sessões abertas pelo painel com duração, alertas e
 de credenciais. Login vindo de um IP nunca visto naquele servidor gera alerta.
 
 **Alertas** — sempre no histórico e no log do painel. Também por **WhatsApp**, via papi-go
-(Configurações → Avisos por WhatsApp: endereço, instância, API key e números), e por Telegram
+ou wuzapi (Configurações → Avisos por WhatsApp: gateway, endereço, instância — só no papi-go —,
+API key ou token da linha, e números), e por Telegram
 se `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` estiverem no `.env`. Cada tipo pode ser ligado
 ou desligado: servidor fora do ar/voltou, login SSH de IP novo, IP bloqueado no painel, login
 no painel, credencial exibida, mudança de SSH pelo painel, proteção desligada no servidor

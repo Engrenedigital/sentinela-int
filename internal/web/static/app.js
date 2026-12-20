@@ -818,10 +818,12 @@ function qrImg(text) {
   return h('img', { class: 'qr', src: q.createDataURL(8, 2), alt: 'QR code para o app autenticador' });
 }
 
-// Integração com o papi-go: endereço, instância, API key, destinatários e tipos de aviso.
+// Avisos por WhatsApp (papi-go ou wuzapi): endereço, instância, API key, destinatários e tipos de aviso.
 function notifyBox() {
   const box = h('div', null, 'Carregando…');
   api('GET', '/api/notify').then(n => {
+    const prov = h('select', null, h('option', { value: 'papi' }, 'papi-go'), h('option', { value: 'wuzapi' }, 'wuzapi (token da linha)'));
+    prov.value = n.provider || 'papi';
     const url = h('input', { type: 'text', value: n.papi_url, placeholder: 'https://papi.exemplo.com.br', autocomplete: 'off' });
     const inst = h('input', { type: 'text', value: n.papi_instance, placeholder: 'ex.: avisos', autocomplete: 'off' });
     const key = h('input', { type: 'password', autocomplete: 'new-password', placeholder: n.has_key ? '(manter a atual)' : 'API key da instância' });
@@ -837,7 +839,7 @@ function notifyBox() {
     fill(box, h('form', { onsubmit: async e => {
       e.preventDefault(); save.disabled = true;
       try {
-        const body = { papi_url: url.value, papi_instance: inst.value, papi_key: key.value,
+        const body = { provider: prov.value, papi_url: url.value, papi_instance: inst.value, papi_key: key.value,
           recipients: to.value.split(/[\n,;]+/), kinds: Object.fromEntries(kinds.map(([k, c]) => [k, c.checked])) };
         try { await api('PUT', '/api/notify', body); }
         catch (ex) {
@@ -852,10 +854,11 @@ function notifyBox() {
       } catch (ex) { toast(ex.message, true); }
       save.disabled = false;
     } },
-      h('p', { class: 'muted' }, 'Os avisos saem pela sua instância do papi-go. Deixe o endereço vazio para desligar.'),
-      h('div', { class: 'row' }, h('label', { class: 'field', style: 'flex:2' }, h('span', null, 'Endereço do papi-go'), url),
-        h('label', { class: 'field' }, h('span', null, 'Nome da instância'), inst)),
-      h('label', { class: 'field' }, h('span', null, 'API key da instância'), key),
+      h('p', { class: 'muted' }, 'Os avisos saem pelo gateway de WhatsApp (papi-go ou wuzapi). Deixe o endereço vazio para desligar.'),
+      h('label', { class: 'field' }, h('span', null, 'Gateway'), prov),
+      h('div', { class: 'row' }, h('label', { class: 'field', style: 'flex:2' }, h('span', null, 'Endereço do gateway'), url),
+        h('label', { class: 'field' }, h('span', null, 'Instância (só papi-go)'), inst)),
+      h('label', { class: 'field' }, h('span', null, 'API key da instância ou token da linha'), key),
       h('label', { class: 'field' }, h('span', null, 'Enviar para (um por linha: DDI+DDD+número ou JID de grupo)'), to),
       h('span', { class: 'muted', style: 'display:block;font-size:12.5px;margin-bottom:4px' }, 'Avisar quando:'),
       kinds.map(([, c, label]) => h('label', { class: 'check' }, c, h('span', null, label))),
@@ -923,7 +926,7 @@ async function settingsModal() {
       h('tr', null, h('th', null, 'Endereço que os agentes usam'), h('td', { class: 'mono' }, st.public_url || h('span', { class: 'bad' }, 'não definido (SENTINELA_PUBLIC_URL)'))),
       h('tr', null, h('th', null, 'Agente disponível para'), h('td', null, (st.agent_archs || []).join(', ') || h('span', { class: 'bad' }, 'nenhum binário encontrado'))),
       h('tr', null, h('th', null, 'Alertas por Telegram'), h('td', null, st.telegram ? h('span', { class: 'ok' }, '✓ configurado') : 'não configurado (TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID)')))),
-    h('h4', null, 'Avisos por WhatsApp (papi-go)'), notifyBox(),
+    h('h4', null, 'Avisos por WhatsApp'), notifyBox(),
     h('h4', null, 'Trocar a senha do painel'),
     h('form', { class: 'row', style: 'align-items:end', onsubmit: async e => {
       e.preventDefault();
