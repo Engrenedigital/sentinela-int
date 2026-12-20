@@ -142,6 +142,8 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/servers/{id}/people", a.authed(a.hPeopleAdd))
 	mux.HandleFunc("POST /api/servers/{id}/people/{pid}/delete", a.authed(a.hPeopleDel))
 	mux.HandleFunc("GET /api/events", a.authed(a.hEvents))
+	mux.HandleFunc("PUT /api/servers/{id}/notes", a.authed(a.hServerObs))
+	mux.HandleFunc("PUT /api/canvas/services/{id}/notes", a.authed(a.hServiceObs))
 	mux.HandleFunc("GET /api/netmap", a.authed(a.hNetMap))
 	mux.HandleFunc("PUT /api/canvas/pos", a.authed(a.hCanvasPos))
 	mux.HandleFunc("POST /api/canvas/services", a.authed(a.hServiceSave))
@@ -485,6 +487,7 @@ type serverInput struct {
 	Passphrase      string   `json:"passphrase"`
 	Tags            []string `json:"tags"`
 	Notes           string   `json:"notes"`
+	NotesBase       *string  `json:"notes_base"` // edição: a observação com que o formulário abriu
 	InstallAgent    bool     `json:"install_agent"`
 	UsePanelKey     bool     `json:"use_panel_key"`
 	TrustNewHostKey bool     `json:"trust_new_host_key"`
@@ -506,6 +509,11 @@ func (in *serverInput) clean() string {
 		}
 	}
 	in.Tags = tags
+	notes, msg := cleanObs(in.Notes)
+	if msg != "" {
+		return msg
+	}
+	in.Notes = notes
 	switch {
 	case in.Host == "" || strings.ContainsAny(in.Host, " /\\@"):
 		return "Informe o IP ou nome do servidor."
@@ -754,6 +762,14 @@ func (a *App) hCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"server": v, "warnings": warnings})
 }
 
+// mantemDoAgente preserva em upd o que o agente pode ter atualizado em s enquanto o painel validava a edição.
+func mantemDoAgente(upd, s *Server) {
+	upd.Report, upd.KnownIPs, upd.IPsLearned = s.Report, s.KnownIPs, s.IPsLearned
+	if upd.AgentTokenHash == s.AgentTokenHash {
+		upd.LastSeen, upd.State = s.LastSeen, s.State
+	}
+}
+
 func (a *App) hUpdate(w http.ResponseWriter, r *http.Request) {
 	var in serverInput
 	if !readJSON(w, r, &in, 1<<20) {
@@ -766,6 +782,11 @@ func (a *App) hUpdate(w http.ResponseWriter, r *http.Request) {
 	old, ok := a.getServer(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "Servidor não encontrado.")
+		return
+	}
+	// antes de qualquer SSH, aviso ou pedido de senha; conferido de novo na gravação
+	if _, conflict := mergeObs(old.Notes, in.Notes, in.NotesBase); conflict {
+		writeObsConflict(w, msgObsForm, old.Notes)
 		return
 	}
 	p, err := a.params(&old)
@@ -826,16 +847,17 @@ func (a *App) hUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	conflict, current := false, ""
 	a.store.UpdateNow(func(d *Data) {
 		if s := d.server(old.ID); s != nil {
-			// preserva o que o agente pode ter atualizado enquanto validávamos
-			upd.Report, upd.KnownIPs, upd.IPsLearned = s.Report, s.KnownIPs, s.IPsLearned
-			if upd.AgentTokenHash == s.AgentTokenHash {
-				upd.LastSeen, upd.State = s.LastSeen, s.State
-			}
-			*s = upd
+			conflict = gravaEdicao(s, &old, &upd, &in, destChanged)
+			current = s.Notes
 		}
 	})
+	if conflict {
+		writeObsConflict(w, msgObsForm, current)
+		return
+	}
 	v, _ := a.viewOf(old.ID)
 	writeJSON(w, 200, map[string]any{"server": v, "warnings": warnings})
 }

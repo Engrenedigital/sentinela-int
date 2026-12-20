@@ -246,10 +246,71 @@ async function installAgent(s, btn) {
   catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = 'Instalar agente'; }
 }
 
+// ---------- observações ----------
+// Ver e editar no próprio lugar. O que está sendo digitado fica em obsDrafts, fora da página:
+// o painel lateral pode ser redesenhado sem perder o texto.
+const OBS_MAX = 4000;
+const obsDrafts = new Map(); // tipo:id -> { text, base, current, err, saving }
+const obsURL = (tipo, id) => tipo === 'service' ? '/api/canvas/services/' + id.replace('svc:', '') + '/notes' : '/api/' + tipo + 's/' + id + '/notes';
+
+// tipo: 'server' ou 'service'; obj tem id e notes; onde distingue o painel lateral da janela (foco).
+function obsBlock(tipo, obj, onde, after) {
+  const key = tipo + ':' + obj.id, fk = 'obs:' + onde + ':' + key;
+  const box = h('div', { class: 'obs' });
+  const focar = sufixo => { const el = box.querySelector('[data-fk="' + fk + sufixo + '"]'); if (el) el.focus(); };
+  const cancelar = () => { obsDrafts.delete(key); draw(); focar(''); };
+  const salvar = async () => {
+    const d = obsDrafts.get(key);
+    if (!d || d.saving) return;
+    d.saving = true; d.err = ''; draw();
+    try {
+      const r = await api('PUT', obsURL(tipo, obj.id), { notes: d.text, base: d.base });
+      obj.notes = r.notes; obsDrafts.delete(key); draw(); focar('');
+      after(r.notes);
+    } catch (e) {
+      d.saving = false; d.err = e.message;
+      // alguém gravou outro texto: mostra o atual e passa a exigir a escolha entre os dois
+      if (e.status === 409) d.current = d.base = e.data.notes || '';
+      draw(); focar(':ta');
+    }
+  };
+  const usarAtual = () => { obj.notes = obsDrafts.get(key).current; cancelar(); after(obj.notes); };
+  const draw = () => {
+    const d = obsDrafts.get(key);
+    if (!d) {
+      fill(box, obj.notes ? h('div', { class: 'obs-text' }, obj.notes) : null,
+        h('button', { class: 'btn small', type: 'button', 'data-fk': fk, onclick: () => {
+          obsDrafts.set(key, { text: obj.notes || '', base: obj.notes || '' }); draw(); focar(':ta');
+        } }, obj.notes ? 'Editar' : 'Adicionar observação'));
+      return;
+    }
+    fill(box,
+      h('textarea', { maxlength: OBS_MAX, rows: 6, value: d.text, 'aria-label': 'Observações', 'data-fk': fk + ':ta', readonly: d.saving,
+        oninput: e => { d.text = e.target.value; } }),
+      h('p', { class: 'muted obs-aviso' }, 'Não guarde senha aqui: todos que entram no painel veem.'),
+      d.err ? h('div', { class: 'error', role: 'alert' }, d.err) : null,
+      d.current != null ? [h('div', { class: 'muted obs-rotulo' }, 'Texto gravado agora:'), h('div', { class: 'obs-text obs-atual' }, d.current || '(vazio)')] : null,
+      h('div', { class: 'obs-acoes' },
+        h('button', { class: 'btn small primary', type: 'button', disabled: d.saving, 'data-fk': fk + ':ok', onclick: salvar }, d.saving ? 'Salvando…' : d.current != null ? 'Substituir pela minha' : 'Salvar'),
+        h('button', { class: 'btn small', type: 'button', disabled: d.saving, 'data-fk': fk + ':no', onclick: d.current != null ? usarAtual : cancelar }, d.current != null ? 'Usar a atual' : 'Cancelar')));
+  };
+  box.addEventListener('keydown', e => {
+    const d = obsDrafts.get(key);
+    if (!d) return;
+    // stopPropagation: o Esc não pode fechar também a janela em volta
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!d.saving) cancelar(); }
+    // em conflito o atalho não vale: substituir o texto de outra pessoa só pelo botão
+    else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (d.current == null) salvar(); }
+  });
+  draw();
+  return box;
+}
+
 // ---------- cadastro / edição ----------
 
 function serverForm(s, presetHost) {
   const edit = !!s;
+  const notesBase = edit ? s.notes : undefined; // para o painel saber se a observação mudou por fora
   const f = {
     name: h('input', { type: 'text', value: edit ? s.name : '', placeholder: 'ex.: api-producao' }),
     host: h('input', { type: 'text', value: edit ? s.host : (presetHost || ''), required: true, placeholder: '203.0.113.10 ou host.exemplo.com' }),
@@ -259,7 +320,7 @@ function serverForm(s, presetHost) {
     key: h('textarea', { placeholder: (edit && s.has_key ? '(manter a atual) ' : '') + '-----BEGIN OPENSSH PRIVATE KEY-----', spellcheck: 'false' }),
     passphrase: h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'se a chave tiver' }),
     tags: h('input', { type: 'text', value: edit ? s.tags.join(', ') : '', placeholder: 'producao, cliente-x' }),
-    notes: h('input', { type: 'text', value: edit ? s.notes : '' }),
+    notes: h('textarea', { class: 'obs-campo', maxlength: OBS_MAX, rows: 4, value: edit ? s.notes : '' }),
     agent: h('input', { type: 'checkbox', checked: !edit }),
     panelKey: h('input', { type: 'checkbox' }),
     trust: h('input', { type: 'checkbox' }),
@@ -292,7 +353,7 @@ function serverForm(s, presetHost) {
       name: f.name.value, host: f.host.value, port: +f.port.value || 22, user: f.user.value, auth_type: auth,
       password: auth === 'password' ? f.password.value : '', private_key: auth === 'key' ? f.key.value : '',
       passphrase: auth === 'key' ? f.passphrase.value : '',
-      tags: f.tags.value.split(','), notes: f.notes.value,
+      tags: f.tags.value.split(','), notes: f.notes.value, notes_base: notesBase,
       install_agent: f.agent.checked, use_panel_key: auth !== 'panel_key' && f.panelKey.checked, trust_new_host_key: f.trust.checked,
     };
     try {
@@ -309,7 +370,7 @@ function serverForm(s, presetHost) {
       toast(edit ? 'Servidor atualizado.' : 'Acesso validado e servidor salvo.');
       (res.warnings || []).forEach(w => toast(w, true));
       refresh();
-    } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    } catch (ex) { err.textContent = ex.message; err.hidden = false; if (ex.status === 409) refresh(); }
     save.disabled = false; save.textContent = label;
   } },
     h('div', { class: 'row' }, h('label', { class: 'field' }, h('span', null, 'Nome'), f.name),
@@ -483,8 +544,8 @@ function detailModal(id, startTab) {
           h('tr', null, h('th', null, 'Identidade do servidor'), h('td', { class: 'mono' }, s.host_key_fp)),
           h('tr', null, h('th', null, 'Última validação'), h('td', null, s.last_check ? [timeEl(s.last_check.time), s.last_check.ok ? ' · ok' : ' · falhou: ' + s.last_check.error] : '—')),
           h('tr', null, h('th', null, 'Agente'), h('td', null, s.agent ? ['instalado · último envio ', timeEl(s.last_seen)] : 'não instalado', ' ',
-            h('button', { class: 'btn small', onclick: e => installAgent(s, e.target) }, s.agent ? 'Reinstalar' : 'Instalar agente'))),
-          s.notes ? h('tr', null, h('th', null, 'Observações'), h('td', null, s.notes)) : null)),
+            h('button', { class: 'btn small', onclick: e => installAgent(s, e.target) }, s.agent ? 'Reinstalar' : 'Instalar agente'))))),
+        h('h4', null, 'Observações'), obsBlock('server', s, 'janela', () => refresh()),
         h('p', { style: 'display:flex;gap:8px;margin-top:14px' }, test, reveal), result, secrets,
         peopleSection(s), hardenSection(s));
     }],

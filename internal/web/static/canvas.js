@@ -76,9 +76,9 @@ function showDashboard() {
         if (s.report && (l.list || l.images)) applyLive(s, l); else delete map.live[s.id];
       }
       for (const [id, p] of Object.entries(m.canvas.pos || {})) if (!map.dirtyPos[id]) { map.pos[id] = p; map.pinned.add(id); }
-      // não redesenha o painel enquanto a busca de containers tem o foco (perderia o que está sendo digitado)
+      // não redesenha o painel enquanto a busca de containers ou a observação tem o foco (perderia o que está sendo digitado)
       const keep = focusKey();
-      drawStats(); drawChips(); drawMap(); if (map.selected && !document.activeElement?.classList.contains('ctr-search')) drawSide();
+      drawStats(); drawChips(); drawMap(); if (map.selected && !document.activeElement?.matches('.ctr-search, .side .obs textarea')) drawSide();
       restoreFocus(keep);
     } catch (e) { /* tenta de novo no próximo ciclo */ }
   };
@@ -494,19 +494,20 @@ function drawSide() {
     n.type !== 'ghost' ? h('button', { class: 'btn small', onclick: () => startLinking(n.id) }, '+ Conectar a outro nó') : null);
   const netBlock = n.type !== 'ghost' ? h('div', { class: 'side-sec' }, h('h4', null, 'Rede'), netSel) : null;
 
+  // Seção de observações, logo abaixo do título.
+  const obsSec = (tipo, obj) => h('div', { class: 'side-sec' }, h('h4', null, 'Observações'), obsBlock(tipo, obj, 'lado', () => refresh()));
   if (n.type === 'server') {
     const s = servers.find(x => x.id === n.id);
     const c = map.ctr && s && s.report ? s.report.docker.containers.find(x => x.name === map.ctr) : null;
     if (c) { fill(side, containerSide(s, c)); applyIPs(); return; }
     map.ctr = null;
-    fill(side, head, s ? serverSide(s) : null, connList, netBlock);
+    fill(side, head, s ? [obsSec('server', s), serverSide(s)] : null, connList, netBlock);
   } else if (n.type === 'service') {
     const sv0 = n.svc;
-    fill(side, head,
+    fill(side, head, obsSec('service', sv0),
       h('div', { class: 'side-sec' }, h('table', null, h('tbody', null,
         sv0.host ? h('tr', null, h('th', null, 'Endereço'), h('td', { class: 'mono' }, ip(sv0.host), sv0.port ? ':' + sv0.port : '')) : null,
-        h('tr', null, h('th', null, 'Tipo'), h('td', null, KIND_LABEL[sv0.kind] || sv0.kind)),
-        sv0.notes ? h('tr', null, h('th', null, 'Notas'), h('td', null, sv0.notes)) : null))),
+        h('tr', null, h('th', null, 'Tipo'), h('td', null, KIND_LABEL[sv0.kind] || sv0.kind))))),
       connList, netBlock,
       h('div', { class: 'side-actions' },
         h('button', { class: 'btn', onclick: () => serviceModal(sv0) }, 'Editar'),
@@ -1646,18 +1647,19 @@ function drawOrbit(world, n, s, p, cs) {
 
 function serviceModal(svc) {
   const edit = !!svc;
+  const notesBase = edit ? svc.notes || '' : undefined;
   const name = h('input', { type: 'text', maxlength: 60, value: edit ? svc.name : '', placeholder: 'ex.: PostgreSQL gerenciado, API de pagamentos, Cloudflare' });
   const kind = h('select', null, Object.entries(KIND_LABEL).filter(([k]) => k !== 'ssh').map(([k, v]) => h('option', { value: k, selected: edit && svc.kind === k }, v)));
   const host = h('input', { type: 'text', maxlength: 120, value: edit ? svc.host || '' : '', placeholder: 'opcional: IP ou endereço' });
   const port = h('input', { type: 'number', min: 0, max: 65535, value: edit && svc.port ? svc.port : '', placeholder: 'opcional' });
-  const notes = h('input', { type: 'text', maxlength: 500, value: edit ? svc.notes || '' : '' });
+  const notes = h('textarea', { class: 'obs-campo', maxlength: OBS_MAX, rows: 4, value: edit ? svc.notes || '' : '' });
   const err = h('div', { class: 'error', hidden: true });
   const form = h('form', { onsubmit: async e => {
     e.preventDefault(); err.hidden = true;
     try {
-      const r = await api('POST', '/api/canvas/services', { id: edit ? svc.id : '', name: name.value, kind: kind.value, host: host.value, port: +port.value || 0, notes: notes.value });
+      const r = await api('POST', '/api/canvas/services', { id: edit ? svc.id : '', name: name.value, kind: kind.value, host: host.value, port: +port.value || 0, notes: notes.value, notes_base: notesBase });
       close(); toast(edit ? 'Serviço atualizado.' : 'Serviço adicionado ao mapa.'); map.selected = r.id; refresh();
-    } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    } catch (ex) { err.textContent = ex.message; err.hidden = false; if (ex.status === 409) refresh(); }
   } },
     h('label', { class: 'field' }, h('span', null, 'Nome'), name),
     h('div', { class: 'row' }, h('label', { class: 'field' }, h('span', null, 'Tipo'), kind), h('label', { class: 'field' }, h('span', null, 'Porta'), port)),

@@ -216,6 +216,15 @@ header.top { position: relative; flex: none; }
 .map-empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 6px; padding: 20px; }
 .map-empty h2 { margin: 0; } .map-empty p { color: var(--muted); max-width: 460px; margin: 0 auto 10px; }
 
+/* observações */
+.obs-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 8px; }
+.obs-rotulo { font-size: 12px; margin-top: 8px; }
+.obs-atual { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-top: 4px; }
+.obs textarea, textarea.obs-campo { font: inherit; }
+.obs textarea { min-height: 120px; }
+.obs-aviso { font-size: 12px; margin: 4px 0 8px; }
+.obs-acoes { display: flex; gap: 6px; margin-top: 8px; }
+
 /* painel lateral */
 .side { width: 0; flex: none; overflow: hidden; background: var(--panel); border-left: 1px solid var(--line); transition: width .22s ease; }
 .side.open { width: 380px; overflow-y: auto; }

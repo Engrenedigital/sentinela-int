@@ -128,11 +128,21 @@ func (a *App) hCanvasPos(w http.ResponseWriter, r *http.Request) {
 // ---------- serviços ----------
 
 func (a *App) hServiceSave(w http.ResponseWriter, r *http.Request) {
-	var in Service
-	if !readJSON(w, r, &in, 1<<14) {
+	var req struct {
+		Service
+		NotesBase *string `json:"notes_base"`
+	}
+	if !readJSON(w, r, &req, 1<<17) {
 		return
 	}
-	in.Name, in.Host, in.Notes = strings.TrimSpace(in.Name), strings.TrimSpace(in.Host), strings.TrimSpace(in.Notes)
+	in := req.Service
+	in.Name, in.Host = strings.TrimSpace(in.Name), strings.TrimSpace(in.Host)
+	notes, msg := cleanObs(in.Notes)
+	if msg != "" {
+		writeErr(w, 422, msg)
+		return
+	}
+	in.Notes = notes
 	switch {
 	case in.Name == "" || len(in.Name) > 60:
 		writeErr(w, 422, "Informe o nome do serviço (até 60 letras).")
@@ -146,17 +156,19 @@ func (a *App) hServiceSave(w http.ResponseWriter, r *http.Request) {
 	case len(in.Host) > 120 || strings.ContainsAny(in.Host, " /\\@"):
 		writeErr(w, 422, "Endereço inválido.")
 		return
-	case len(in.Notes) > 500:
-		writeErr(w, 422, "Observação longa demais.")
-		return
 	}
-	found := false
+	found, conflict, current := false, false, ""
 	a.store.UpdateNow(func(d *Data) {
 		c := d.canvas()
 		if in.ID != "" {
 			for _, s := range c.Services {
 				if s.ID == in.ID {
-					*s, found = in, true
+					found = true
+					if in.Notes, conflict = mergeObs(s.Notes, in.Notes, req.NotesBase); conflict {
+						current = s.Notes
+					} else {
+						*s = in
+					}
 				}
 			}
 			return
@@ -166,6 +178,10 @@ func (a *App) hServiceSave(w http.ResponseWriter, r *http.Request) {
 	})
 	if !found {
 		writeErr(w, 404, "Serviço não encontrado.")
+		return
+	}
+	if conflict {
+		writeObsConflict(w, msgObsForm, current)
 		return
 	}
 	writeJSON(w, 200, in)
