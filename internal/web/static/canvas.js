@@ -27,10 +27,26 @@ Object.assign(SVC_COLOR, { cloud: '#f6821f', gpu: '#a371f7', proxy: '#4cc2ff' })
 //   ctr      container aberto no painel lateral (nome; o servidor é o selected)
 //   ctrOpen  servidores com os containers expandidos no mapa (lembrado no navegador)
 //   ctrFold  grupos de containers recolhidos no painel;  ctrSearch: busca na lista
+//   ocupado  gestos e gravações em andamento; versao muda quando um começa ou termina;
+//   refazer  o refresh descartou uma resposta e precisa buscar de novo quando desocupar
 //   live     containers relidos por SSH depois de uma ação {id: {at, list}}: valem até o agente enviar algo mais novo
 const map = { data: null, net: '', search: '', selected: null, linking: null, view: null, pos: {}, dirtyPos: {}, pinned: new Set(),
-  ctr: null, ctrOpen: new Set(), ctrFold: new Set(), ctrSearch: '', live: {} };
+  ctr: null, ctrOpen: new Set(), ctrFold: new Set(), ctrSearch: '', live: {}, ocupado: 0, versao: 0, refazer: false, menuOrg: false };
 try { map.ctrOpen = new Set(JSON.parse(localStorage.getItem('sentinela-ctr') || '[]')); } catch (e) { /* sem storage: tudo recolhido */ }
+
+// Marca um gesto ou gravação em andamento; chame o retorno no fim (em finally). O refresh não aplica
+// resposta pedida antes disso: ela traria o estado velho por cima do que o usuário acabou de fazer.
+function ocupar() {
+  map.ocupado++; map.versao++;
+  return () => {
+    map.ocupado--; map.versao++;
+    if (!map.ocupado && map.refazer) { map.refazer = false; refresh(); }
+  };
+}
+async function gravar(method, url, body) {
+  const livre = ocupar();
+  try { return await api(method, url, body); } finally { livre(); }
+}
 
 function showDashboard() {
   const stats = h('div', { class: 'stats' });
@@ -48,6 +64,7 @@ function showDashboard() {
       h('button', { role: 'menuitem', onclick: () => { closeMenus(); serverForm(); } }, icon2('server'), ' Servidor (com SSH)'),
       h('button', { role: 'menuitem', onclick: () => { closeMenus(); serviceModal(); } }, icon2('db'), ' Serviço (banco, API, CDN…)'),
       h('button', { role: 'menuitem', onclick: () => { closeMenus(); groupModal(); } }, icon2('cloud'), ' Rede (VPC, overlay, borda…)'),
+      h('button', { role: 'menuitem', onclick: () => { closeMenus(); noteModal(); } }, icon2('files'), ' Quadro (cor e texto)'),
       h('button', { role: 'menuitem', onclick: () => { closeMenus(); startLinking(); } }, icon2('app'), ' Conexão entre dois nós')));
   const side = h('aside', { class: 'side', 'aria-live': 'polite' });
   const stage = h('div', { class: 'stage' });
@@ -61,11 +78,16 @@ function showDashboard() {
     h('div', { class: 'workspace' }, stage, side));
   map.el = { stats, chips, side, stage };
   document.addEventListener('click', e => { if (!e.target.closest('.menu')) closeMenus(); });
+  document.addEventListener('pointerdown', fechaMenusFora, true);
+  document.addEventListener('keydown', fechaMenusEsc);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && map.linking) stopLinking(); });
   applyIPs();
   refresh = async () => {
     try {
+      const versao = map.versao;
       const [srv, m] = await Promise.all([api('GET', '/api/servers'), api('GET', '/api/netmap')]);
+      if (map.ocupado) { map.refazer = true; return; } // quem estiver ocupando chama de novo ao terminar
+      if (map.versao !== versao) return refresh(); // algo foi gravado enquanto a resposta vinha
       servers = srv; map.data = m;
       for (const s of servers) {
         const l = map.live[s.id], got = s.report ? new Date(s.report.collected_at).getTime() : Infinity;
@@ -75,7 +97,9 @@ function showDashboard() {
         if (got >= (l.imgAt || 0)) delete l.images;
         if (s.report && (l.list || l.images)) applyLive(s, l); else delete map.live[s.id];
       }
-      for (const [id, p] of Object.entries(m.canvas.pos || {})) if (!map.dirtyPos[id]) { map.pos[id] = p; map.pinned.add(id); }
+      const salvas = m.canvas.pos || {};
+      for (const id of map.pinned) if (!salvas[id] && !map.dirtyPos[id]) { map.pinned.delete(id); delete map.pos[id]; } // solto no servidor
+      for (const [id, p] of Object.entries(salvas)) if (!map.dirtyPos[id]) { map.pos[id] = p; map.pinned.add(id); }
       // não redesenha o painel enquanto a busca de containers tem o foco (perderia o que está sendo digitado)
       const keep = focusKey();
       drawStats(); drawChips(); drawMap(); if (map.selected && !document.activeElement?.classList.contains('ctr-search')) drawSide();
@@ -83,9 +107,18 @@ function showDashboard() {
     } catch (e) { /* tenta de novo no próximo ciclo */ }
   };
   refresh();
-  pollTimer = setInterval(() => { if (!map.dragging) refresh(); }, 15000);
+  pollTimer = setInterval(() => { if (!map.ocupado) refresh(); }, 15000);
 }
-const closeMenus = () => document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open'));
+const closeMenus = () => {
+  map.menuOrg = false;
+  document.querySelectorAll('.menu.open').forEach(m => { m.classList.remove('open'); m.firstElementChild.setAttribute('aria-expanded', 'false'); });
+};
+// Na captura: os nós e quadros param o pointerdown antes de ele chegar ao documento.
+const fechaMenusFora = e => { if (!e.target.closest('.menu')) closeMenus(); };
+function fechaMenusEsc(e) {
+  const m = e.key === 'Escape' && document.querySelector('.menu.open');
+  if (m) { closeMenus(); m.firstElementChild.focus(); }
+}
 
 function drawStats() {
   const on = servers.filter(s => s.status === 'online').length;
@@ -152,12 +185,16 @@ function drawChips() {
 // ---------- desenho ----------
 
 const NODE_R = 30;
+const CW = 190, RH = 132; // passo mínimo entre colunas e entre linhas; nó que ocupa mais afasta os vizinhos
+const GX = 40, GY = 24;   // folga mínima entre as caixas de dois vizinhos (lado a lado, um sobre o outro)
+const TYPE_ORDER = { server: 0, service: 1, ghost: 2 };
 // Posições: o que o usuário arrastou fica onde ele pôs. O resto é arrumado por rede: cada
 // rede é um bloco; dentro dele, colunas por "camada" (quem conecta à esquerda, quem recebe à
 // direita), para as ligações correrem num sentido só e não cruzarem por cima dos nós.
 function autoLayout(nodes, groups, edges) {
   const order = [...groups.map(g => g.id), ''];
-  const CW = 190, RH = 132, GAP = 120, MAXW = 1700;
+  const GAP = 80;
+  const { caixa, area } = medidasDoMapa(groups);
   const out = new Map(), inc = new Map();
   edges.forEach(e => { (out.get(e.from) || out.set(e.from, []).get(e.from)).push(e.to); (inc.get(e.to) || inc.set(e.to, []).get(e.to)).push(e.from); });
   // camada = maior distância de uma origem (ignora ciclos: no máximo 6 passos)
@@ -169,34 +206,150 @@ function autoLayout(nodes, groups, edges) {
     const d = Math.max(0, ...(inc.get(id) || []).map(p => depth(p, seen) + 1));
     seen.delete(id); layer.set(id, d); return d;
   };
-  let x = 0, y = 0, rowH = 0;
+  // Um bloco por rede: posições relativas dos nós livres e o retângulo que o bloco ocupa.
+  const blocos = [];
   order.forEach(gid => {
     const all = [...nodes.values()].filter(n => n.group === gid);
     const free = all.filter(n => !map.pinned.has(n.id));
     if (!free.length) return;
-    const pinned = all.filter(n => map.pinned.has(n.id));
     // camadas relativas dentro da rede
     const cols = new Map();
-    free.forEach(n => {
-      const isolated = !(out.get(n.id) || inc.get(n.id));
-      const L = isolated ? 99 : Math.min(depth(n.id, new Set()), 5);
+    // quem não tem ligação vai para uma grade alinhada, uma faixa por tipo (servidores, serviços…)
+    const iso = free.filter(n => !(out.get(n.id) || inc.get(n.id))), bands = [];
+    const perRow = Math.max(4, Math.ceil(Math.sqrt(iso.length * 1.6)));
+    Object.values(TYPE_ORDER).forEach(t => {
+      const l = iso.filter(n => TYPE_ORDER[n.type] === t).sort((a, b) => a.name.localeCompare(b.name));
+      for (let i = 0; i < l.length; i += perRow) bands.push(l.slice(i, i + perRow));
+    });
+    free.filter(n => !iso.includes(n)).forEach(n => {
+      const L = Math.min(depth(n.id, new Set()), 5);
       (cols.get(L) || cols.set(L, []).get(L)).push(n);
     });
     const keys = [...cols.keys()].sort((a, b) => a - b);
-    const w = keys.length * CW, hgt = Math.max(...keys.map(k => cols.get(k).length)) * RH;
-    let ox, oy;
-    if (pinned.length) {
-      ox = Math.max(...pinned.map(n => map.pos[n.id].x)) + CW; oy = Math.min(...pinned.map(n => map.pos[n.id].y));
-    } else {
-      if (x > 0 && x + w > MAXW) { x = 0; y += rowH + GAP; rowH = 0; }
-      ox = x; oy = y; x += w + GAP; rowH = Math.max(rowH, hgt);
-    }
-    keys.forEach((k, ci) => {
-      const list = cols.get(k).sort((a, b) => (a.type === 'server' ? 0 : a.type === 'service' ? 1 : 2) - (b.type === 'server' ? 0 : b.type === 'service' ? 1 : 2) || a.name.localeCompare(b.name));
-      const colH = list.length * RH;
-      list.forEach((n, i) => { map.pos[n.id] = { x: ox + ci * CW, y: oy + (hgt - colH) / 2 + i * RH }; });
+    // Cada coluna tem a largura do nó mais largo. Linhas: uma grade só para as faixas; cada coluna de
+    // camada é uma pilha com as alturas dos próprios nós, centrada na altura do bloco.
+    const x = [], cel = (n, c, l) => { const k = { n, c, l, caixa: caixa(n) }; x.push(k); return k; };
+    const faixasCel = bands.flatMap((b, bi) => b.map((n, i) => cel(n, keys.length + i, bi)));
+    const pilhas = keys.map((k, ci) => cols.get(k).sort((a, b) => TYPE_ORDER[a.type] - TYPE_ORDER[b.type] || a.name.localeCompare(b.name)).map((n, i) => cel(n, ci, i)));
+    const X = passos(x, 'c', 'l', 'r', CW, GX);
+    const Ys = [faixasCel, ...pilhas].map(l => passos(l, 'l', 't', 'b', RH, GY)), fundo = Math.max(...Ys.map(Y => Y.at(-1) || 0));
+    const rel = {};
+    [faixasCel, ...pilhas].forEach((l, i) => {
+      const desce = i ? (fundo - Ys[i].at(-1)) / 2 : 0;
+      l.forEach(k => { rel[k.n.id] = { x: X[k.c], y: desce + Ys[i][k.l] }; });
     });
+    blocos.push({ gid, all, free, rel, pinned: all.filter(n => map.pinned.has(n.id)) });
   });
+  const por = (b, dx, dy) => b.free.forEach(n => { map.pos[n.id] = { x: Math.round(b.rel[n.id].x + dx), y: Math.round(b.rel[n.id].y + dy) }; });
+  // Redes sem nó fixo: em prateleiras, com a largura que deixa o conjunto mais perto do formato da tela.
+  const livres = blocos.filter(b => !b.pinned.length).map(b => ({ ...b, r: b.gid ? area(b.gid, b.free, b.rel) : unir(b.free.map(n => noLugar(margem(caixa(n)), b.rel[n.id]))) }));
+  const ocupados = [];
+  if (livres.length) {
+    const prateleira = max => {
+      let x = 0, y = 0, rowH = 0, larg = 0;
+      const at = livres.map(({ r }) => {
+        const w = r.x1 - r.x0, hh = r.y1 - r.y0;
+        if (x > 0 && x + w > max) { x = 0; y += rowH + GAP; rowH = 0; }
+        const p = { x, y };
+        x += w + GAP; rowH = Math.max(rowH, hh); larg = Math.max(larg, p.x + w);
+        return p;
+      });
+      return { at, nota: Math.max(larg / 2.3, y + rowH) };
+    };
+    const melhor = [1700, 2100, 2500, 2900, 3300].map(prateleira).reduce((a, b) => b.nota < a.nota ? b : a);
+    livres.forEach((b, i) => {
+      const dx = melhor.at[i].x - b.r.x0, dy = melhor.at[i].y - b.r.y0;
+      por(b, dx, dy); ocupados.push(andar(b.r, dx, dy));
+    });
+  }
+  // Rede que já tem nós fixos: os livres entram ao lado deles, sem cobrir ninguém de fora.
+  blocos.filter(b => b.pinned.length).forEach(b => {
+    const fixos = [...nodes.values()].filter(n => map.pinned.has(n.id) && map.pos[n.id]);
+    const cx = n => noLugar(caixa(n), map.pos[n.id]);
+    const daRede = fixos.filter(n => n.group === b.gid);
+    const outros = [...ocupados, ...fixos.filter(n => n.group !== b.gid).map(cx),
+      ...groups.filter(g => g.id !== b.gid).map(g => area(g.id, fixos.filter(n => n.group === g.id), map.pos)).filter(Boolean)];
+    const base = unir(daRede.map(cx)), r = unir(b.free.map(n => noLugar(caixa(n), b.rel[n.id])));
+    const topo = Math.min(...daRede.map(n => map.pos[n.id].y)), esq = Math.min(...daRede.map(n => map.pos[n.id].x));
+    const tudo = (dx, dy) => b.gid ? area(b.gid, b.all, { ...map.pos, ...deslocar(b.rel, dx, dy) }) : andar(r, dx, dy);
+    const bate = (dx, dy) => [...outros, ...(b.gid ? [] : daRede.map(cx))].filter(o => cruzam(tudo(dx, dy), o));
+    const direita = base.x1 + GX - r.x0;
+    // à direita, como sempre; numa rede, se isso puser alguém de fora na caixa dela, embaixo, à esquerda ou em cima
+    let [dx, dy] = [[direita, topo], ...(b.gid ? [[esq, base.y1 + GY - r.y0], [base.x0 - GX - r.x1, topo], [esq, base.y0 - GY - r.y1]] : [])].find(([x, y]) => !bate(x, y).length) || [direita, topo];
+    const solto = () => [...outros, ...daRede.map(cx)].filter(o => cruzam(andar(r, dx, dy), o)); // sem lugar ao lado: anda para a direita
+    for (let hit; (hit = solto()).length;) dx = Math.max(...hit.map(o => o.x1)) + GX - r.x0;
+    por(b, dx, dy); ocupados.push(tudo(dx, dy));
+  });
+}
+
+// ---------- espaço que cada nó ocupa ----------
+// Caixa = quanto o desenho do nó avança para cada lado do centro dele {l, r, t, b}: forma, selos, leque de
+// containers aberto, nome, linha do IP ou do tipo. O Organizar, o layout automático,
+// a área das redes e o "Encaixar tudo" usam todos esta mesma conta, e o leque é desenhado a partir de pontosDoLeque.
+
+const NAME_FONT = '600 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const SUB_FONT = '11px ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace';
+const nomeNoMapa = n => n.type === 'ghost' ? 'não cadastrada' : n.name;
+const linhaNoMapa = n => n.type === 'service' ? KIND_LABEL[n.kind] || n.kind : '';
+const larguraIP = (v, font) => Math.max(textWidth(v, font), textWidth(ipMask(v), font)); // o olho mostra e esconde sem redesenhar
+
+// reserva: conta o leque com os anéis completos e mais um, para o mapa arrumado aguentar containers que
+// aparecem depois sem um servidor cobrir o outro. O desenho usa a caixa sem reserva.
+function caixaDoNo(n, reserva) {
+  const temIP = n.ips && n.ips[0], sub = temIP ? larguraIP(n.ips[0], SUB_FONT) : textWidth(linhaNoMapa(n), SUB_FONT);
+  const meia = Math.max(NODE_R + 7, textWidth(nomeNoMapa(n), NAME_FONT) / 2 + 2, sub / 2 + 2);
+  const c = { l: meia, r: Math.max(meia, NODE_R + 17), t: NODE_R + 7, b: NODE_R + (sub ? 41 : 26) };
+  const qtd = containersDe(servers.find(s => s.id === n.id)).length;
+  if (qtd) {
+    c.l = Math.max(c.l, NODE_R - 10 + larguraDoSelo(reserva ? Math.max(qtd, 100) : qtd) + 1);
+    if (map.ctrOpen.has(n.id)) for (const { a, rad } of pontosDoLeque(reserva ? lequeComReserva(qtd) : Math.min(qtd, CTR_MAX + 1))) {
+      const x = Math.cos(a) * rad, y = Math.sin(a) * rad, raio = CTR_R + 2;
+      c.l = Math.max(c.l, raio - x); c.r = Math.max(c.r, raio + x); c.t = Math.max(c.t, raio - y);
+    }
+  }
+  return c;
+}
+
+// Margem de um nó dentro de uma rede ou quadro: a de sempre, ou mais, se o que ele desenha avançar além dela.
+// Em cima cabem as duas linhas do título da rede.
+const margem = c => ({ l: Math.max(90, c.l + 16), r: Math.max(90, c.r + 16), t: Math.max(82, c.t + 52), b: Math.max(90, c.b + 16) });
+
+const noLugar = (c, p) => ({ x0: p.x - c.l, y0: p.y - c.t, x1: p.x + c.r, y1: p.y + c.b });
+const andar = (r, dx, dy) => ({ x0: r.x0 + dx, y0: r.y0 + dy, x1: r.x1 + dx, y1: r.y1 + dy });
+const deslocar = (pos, dx, dy) => Object.fromEntries(Object.entries(pos).map(([id, p]) => [id, { x: p.x + dx, y: p.y + dy }]));
+const unir = l => l.length ? { x0: Math.min(...l.map(r => r.x0)), y0: Math.min(...l.map(r => r.y0)), x1: Math.max(...l.map(r => r.x1)), y1: Math.max(...l.map(r => r.y1)) } : null;
+const cruzam = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+
+// Retângulo da área de uma rede: envolve os membros com folga e nunca é mais estreito que o próprio título.
+function areaDaRede(g, membros, pos, caixa) {
+  const l = membros.filter(n => pos[n.id]);
+  if (!l.length) return null;
+  const r = unir(l.map(n => noLugar(margem(caixa(n)), pos[n.id])));
+  const xs = l.map(n => pos[n.id].x), meio = (Math.min(...xs) + Math.max(...xs)) / 2;
+  const tipo = (GROUP_KIND[g.kind] || '').toUpperCase();
+  const linha = textWidth(tipo + (g.cidr ? '  ·  ' : ''), '10px ' + NOTE_FONT) + (tipo.length + 5) * 0.6 + (g.cidr ? larguraIP(g.cidr, SUB_FONT) : 0);
+  const meia = Math.max(180, textWidth(g.name, '700 13px ' + NOTE_FONT) + g.name.length * 0.2 + 32, linha + 32) / 2;
+  return { x0: Math.min(r.x0, meio - meia), y0: r.y0, x1: Math.max(r.x1, meio + meia), y1: r.y1 };
+}
+
+// As medidas (com reserva) que os cálculos de posição recebem; a caixa de cada nó é medida uma vez só.
+function medidasDoMapa(groups) {
+  const feitas = new Map(), porId = new Map(groups.map(g => [g.id, g]));
+  const caixa = n => feitas.get(n.id) || feitas.set(n.id, caixaDoNo(n, true)).get(n.id);
+  return { caixa, area: (gid, membros, pos) => areaDaRede(porId.get(gid), membros, pos, caixa) };
+}
+
+// Posição de cada coluna (ou linha) de uma grade cujas células têm caixas diferentes: a distância entre duas
+// vizinhas é a mínima de sempre (CW/RH) ou, se não couber, a soma do que cada uma ocupa mais a folga.
+function passos(celulas, eixo, antes, depois, minimo, folga) {
+  const A = [], D = [], n = celulas.length ? Math.max(...celulas.map(k => k[eixo])) + 1 : 0;
+  celulas.forEach(k => { A[k[eixo]] = Math.max(A[k[eixo]] || 0, k.caixa[antes]); D[k[eixo]] = Math.max(D[k[eixo]] || 0, k.caixa[depois]); });
+  const at = n ? [0] : [];
+  for (let i = 1; i < n; i++) {
+    at[i] = at[i - 1] + minimo;
+    for (let j = i - 1; j >= 0 && A[i] !== undefined; j--) if (D[j] !== undefined) at[i] = Math.max(at[i], Math.ceil(at[j] + D[j] + A[i] + folga));
+  }
+  return at;
 }
 
 function drawMap() {
@@ -213,19 +366,17 @@ function drawMap() {
       sv('pattern', { id: 'grid', width: 32, height: 32, patternUnits: 'userSpaceOnUse' }, sv('path', { d: 'M32 0H0V32', fill: 'none', class: 'grid-line' }))));
   const world = sv('g', { class: 'world' });
   svg.append(sv('rect', { x: -1e5, y: -1e5, width: 2e5, height: 2e5, fill: 'url(#grid)', class: 'grid-bg' }), world);
+  map.shown = shown;
+
+  // Quadros: o fundo de tudo (atrás das redes, ligações e nós).
+  notesOf().forEach(nt => world.append(drawNote(nt)));
 
   // Áreas das redes: retângulo que envolve os nós de cada rede.
   groups.forEach(g => {
     const members = [...nodes.values()].filter(n => n.group === g.id && shown.has(n.id));
-    const pts = members.map(n => map.pos[n.id]);
-    // Containers abertos em arco sobem acima do servidor: o quadro cresce para não cobrir o título.
-    const lift = Math.max(0, ...members.map(n => map.ctrOpen.has(n.id) ? orbitHeight(n.id) : 0));
-    if (!pts.length) return;
-    const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
-    const minW = Math.max(180, g.name.length * 8.2 + 40);
-    let x = Math.min(...xs) - 90, w = Math.max(...xs) - Math.min(...xs) + 180;
-    if (w < minW) { x -= (minW - w) / 2; w = minW; }
-    const y = Math.min(...ys) - 82 - lift, hh = Math.max(...ys) - Math.min(...ys) + 172 + lift;
+    const r = areaDaRede(g, members, map.pos, n => caixaDoNo(n));
+    if (!r) return;
+    const { x0: x, y0: y } = r, w = r.x1 - r.x0, hh = r.y1 - r.y0;
     world.append(sv('g', { class: 'zone', style: '--zone:' + g.color },
       sv('rect', { x, y, width: w, height: hh, rx: 18 }),
       sv('text', { x: x + 16, y: y + 24, class: 'zone-name' }, g.name),
@@ -280,13 +431,13 @@ function drawMap() {
       svIcon(n.type === 'server' ? 'server' : n.type === 'ghost' ? 'unknown' : n.kind, 0, 0, 26, n.type === 'ghost' ? 'var(--muted)' : 'var(--text)'),
       n.type === 'server' && n.status === 'online' ? sv('circle', { cx: 22, cy: -22, r: 5, class: 'live' }) : null,
       score != null ? sv('g', { class: 'badge ' + scoreClass(score) }, sv('rect', { x: 14, y: 14, width: 28, height: 18, rx: 9 }), sv('text', { x: 28, y: 27 }, score)) : null,
-      sv('text', { y: NODE_R + 20, class: 'mname' }, n.type === 'ghost' ? 'não cadastrada' : n.name),
+      sv('text', { y: NODE_R + 20, class: 'mname' }, nomeNoMapa(n)),
       n.ips && n.ips[0] ? sv('text', { y: NODE_R + 35, class: 'mip ip', 'data-ip': n.ips[0] }, showIPs ? n.ips[0] : ipMask(n.ips[0]))
-        : n.type === 'service' ? sv('text', { y: NODE_R + 35, class: 'mip' }, KIND_LABEL[n.kind] || n.kind) : null);
+        : linhaNoMapa(n) ? sv('text', { y: NODE_R + 35, class: 'mip' }, linhaNoMapa(n)) : null);
     makeDraggable(g, n, svg);
     g.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); nodeClick(n); } });
     world.append(g);
-    const cs = s && s.report && s.report.docker.installed ? s.report.docker.containers : [];
+    const cs = containersDe(s);
     if (cs.length) g.orbit = drawOrbit(orbits, n, s, p, cs);
   });
   world.append(orbits);
@@ -298,15 +449,44 @@ function drawMap() {
     h('button', { class: 'btn small', title: 'Aproximar', 'aria-label': 'Aproximar', onclick: () => zoomBy(1 / 1.25) }, '+'),
     h('button', { class: 'btn small', title: 'Afastar', 'aria-label': 'Afastar', onclick: () => zoomBy(1.25) }, '−'),
     h('button', { class: 'btn small', title: 'Encaixar tudo', 'aria-label': 'Encaixar tudo', onclick: () => fitView(true) }, '⤢'));
+  const tidyBar = h('div', { class: 'tidy-bar' },
+    menuOrganizar(),
+    map.undoPos ? h('button', { class: 'btn small', type: 'button', title: 'Voltar às posições de antes', onclick: () => undoOrganize() }, 'Desfazer') : null);
   const legend = h('div', { class: 'legend' },
     h('span', null, h('i', { class: 'lg l-auto' }), 'detectada pelo agente'),
     h('span', null, h('i', { class: 'lg l-manual' }), 'cadastrada'),
     h('span', null, h('i', { class: 'lg l-ext' }), 'pela internet'),
     h('span', null, 'Arraste para mover · roda do mouse: zoom'));
-  fill(map.el.stage, svg, zoomBar, legend, empty);
+  fill(map.el.stage, svg, zoomBar, tidyBar, legend, empty);
   map.svg = svg; map.world = world;
   if (!map.view) fitView(false); else applyView();
   enablePanZoom(svg);
+}
+
+// Botão "Organizar" com as três formas de arrumar. O aberto fica em map.menuOrg e cada botão tem data-fk:
+// o redesenho do refresh não fecha o menu nem perde o foco.
+function menuOrganizar() {
+  const item = (modo, nome, dica) => h('button', { role: 'menuitem', type: 'button', title: dica, 'data-fk': 'org:' + modo,
+    onclick: () => { closeMenus(); organizar(modo); } }, nome);
+  const lista = h('div', { class: 'menu-list', role: 'menu', style: 'left:0;right:auto', onkeydown: e => {
+    const passo = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+    if (!passo) return;
+    e.preventDefault();
+    const itens = [...lista.children];
+    itens[(itens.indexOf(document.activeElement) + passo + itens.length) % itens.length].focus();
+  } },
+    item('tipo', 'Por tipo', 'Faixas por tipo, em ordem alfabética'),
+    item('nome', 'Por nome', 'Uma grade só, em ordem alfabética'),
+    item('alinhar', 'Alinhar colunas e linhas', 'Mantém a sua disposição e só endireita'));
+  return h('div', { class: 'menu' + (map.menuOrg ? ' open' : '') },
+    h('button', { class: 'btn small', type: 'button', title: 'Arrumar o mapa', 'aria-haspopup': 'menu', 'aria-expanded': String(!!map.menuOrg), 'data-fk': 'org', onclick: e => {
+      const abrir = !map.menuOrg, btn = e.currentTarget;
+      closeMenus();
+      if (!abrir) return;
+      map.menuOrg = true; btn.parentElement.classList.add('open'); btn.setAttribute('aria-expanded', 'true');
+      lista.firstElementChild.focus();
+    } }, 'Organizar ▾'),
+    lista);
 }
 
 // Foco do teclado sobrevive aos redesenhos (refresh de 15 s, abrir/voltar de container):
@@ -320,19 +500,22 @@ function restoreFocus(k) {
 
 // ---------- vista (zoom/arraste do fundo) ----------
 
+// O que está desenhado: cada nó com o espaço que ocupa, as áreas das redes e os quadros, mais uma beirada.
 function bounds() {
-  const ps = Object.values(map.pos);
-  if (!ps.length) return { x: 0, y: 0, w: 800, h: 500 };
-  // Servidor com containers expandidos ganha a margem do arco mais externo (mesma conta do desenho).
-  const e = Object.keys(map.pos).map(id => map.ctrOpen.has(id) ? orbitHeight(id) + 40 : 0);
-  const x0 = Math.min(...ps.map((p, i) => p.x - Math.max(140, e[i]))), x1 = Math.max(...ps.map((p, i) => p.x + Math.max(140, e[i])));
-  const y0 = Math.min(...ps.map((p, i) => p.y - Math.max(130, e[i]))), y1 = Math.max(...ps.map((p, i) => p.y + Math.max(130, e[i])));
-  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  const nb = notesBounds(), { nodes, groups } = model(), nos = [...nodes.values()].filter(n => map.pos[n.id]);
+  if (!nos.length) return nb || { x: 0, y: 0, w: 800, h: 500 };
+  const caixa = n => caixaDoNo(n), M = 40;
+  const r = unir([...nos.map(n => noLugar(margem(caixa(n)), map.pos[n.id])), ...groups.map(g => areaDaRede(g, nos.filter(n => n.group === g.id), map.pos, caixa)).filter(Boolean)]);
+  const t = unir([{ x0: r.x0 - M, y0: r.y0 - M, x1: r.x1 + M, y1: r.y1 + M }, ...(nb ? [{ x0: nb.x, y0: nb.y, x1: nb.x + nb.w, y1: nb.y + nb.h }] : [])]);
+  return { x: t.x0, y: t.y0, w: t.x1 - t.x0, h: t.y1 - t.y0 };
 }
 function fitView(animate) {
   const r = map.el.stage.getBoundingClientRect(), b = bounds();
-  const k = Math.min(r.width / b.w, r.height / b.h, 1.4);
-  map.view = { k, x: r.width / 2 - (b.x + b.w / 2) * k, y: r.height / 2 - (b.y + b.h / 2) * k };
+  // a faixa dos botões, em cima, e a da legenda, embaixo, ficam livres: elas são desenhadas por cima do mapa
+  const faixa = cls => { const el = map.el.stage.querySelector(cls); return el && el.offsetHeight ? el.offsetHeight + 14 : 0; };
+  const topo = faixa('.tidy-bar'), alt = Math.max(100, r.height - topo - faixa('.legend'));
+  const k = Math.min(r.width / b.w, alt / b.h, 1.4);
+  map.view = { k, x: r.width / 2 - (b.x + b.w / 2) * k, y: topo + alt / 2 - (b.y + b.h / 2) * k };
   applyView(animate);
 }
 function applyView(animate) {
@@ -353,7 +536,7 @@ function enablePanZoom(svg) {
   svg.addEventListener('wheel', e => { e.preventDefault(); const r = svg.getBoundingClientRect(); zoomBy(e.deltaY > 0 ? 1.12 : 1 / 1.12, e.clientX - r.left, e.clientY - r.top); }, { passive: false });
   let pan = null;
   svg.addEventListener('pointerdown', e => {
-    if (e.target.closest('.mnode, .link, .cnode, .ctr-badge')) return;
+    if (e.target.closest('.mnode, .link, .cnode, .ctr-badge, .note')) return;
     pan = { x: e.clientX, y: e.clientY, vx: map.view.x, vy: map.view.y, moved: false }; svg.setPointerCapture(e.pointerId); svg.classList.add('panning');
   });
   svg.addEventListener('pointermove', e => {
@@ -373,34 +556,64 @@ let posTimer = null;
 function makeDraggable(g, n, svg) {
   g.addEventListener('pointerdown', e => {
     e.stopPropagation();
+    if (e.button) return;
     const start = { x: e.clientX, y: e.clientY, px: map.pos[n.id].x, py: map.pos[n.id].y };
     let moved = false;
-    g.setPointerCapture(e.pointerId);
-    const move = ev => {
+    gesto(g, e, ev => {
       const dx = (ev.clientX - start.x) / map.view.k, dy = (ev.clientY - start.y) / map.view.k;
       if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
-      moved = true; map.dragging = true;
+      moved = true;
       map.pos[n.id] = { x: Math.round(start.px + dx), y: Math.round(start.py + dy) };
       g.setAttribute('transform', `translate(${map.pos[n.id].x},${map.pos[n.id].y})`);
       if (g.orbit) g.orbit.setAttribute('transform', `translate(${map.pos[n.id].x - start.px},${map.pos[n.id].y - start.py})`);
       g.classList.add('dragging');
-    };
-    const up = () => {
-      g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', up);
-      map.dragging = false;
+    }, ev => {
+      if (ev.type === 'pointercancel') { // o navegador tomou o gesto: o nó volta ao lugar
+        if (moved) { map.pos[n.id] = { x: start.px, y: start.py }; drawMap(); }
+        return;
+      }
       if (!moved) { nodeClick(n); return; }
       map.dirtyPos[n.id] = map.pos[n.id]; map.pinned.add(n.id);
       drawMap();
       clearTimeout(posTimer);
       posTimer = setTimeout(savePositions, 600);
-    };
-    g.addEventListener('pointermove', move); g.addEventListener('pointerup', up);
+    });
   });
+}
+// Gesto de arrasto, contado como ocupado desde o pointerdown até o fim (inclusive a gravação que fim()
+// esperar). O fim é ouvido na janela: se um redesenho tirar o elemento no meio, o gesto termina assim mesmo.
+function gesto(g, e, move, fim) {
+  g.setPointerCapture(e.pointerId); // antes de ocupar: se o ponteiro já sumiu e isto falhar, o refresh não fica travado
+  const livre = ocupar();
+  const mv = ev => { if (ev.pointerId === e.pointerId) move(ev); };
+  const up = async ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    g.removeEventListener('pointermove', mv); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+    try { await fim(ev); } finally { livre(); }
+  };
+  g.addEventListener('pointermove', mv); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+}
+async function undoOrganize() {
+  const prev = map.undoPos, notes = map.undoNotes, free = map.undoFree || [];
+  if (!prev) return;
+  const body = { ...prev };
+  free.forEach(id => { body[id] = { x: 0, y: 0, reset: true }; }); // voltam a ser arrumados sozinhos
+  const cur = new Map(notesOf().map(n => [n.id, n]));
+  const back = (notes || []).filter(o => cur.has(o.id)).map(o => ({ ...cur.get(o.id), x: o.x, y: o.y, w: o.w, h: o.h }));
+  try { await gravar('PUT', '/api/canvas/layout', { pos: body, notes: back.map(noteGeo) }); }
+  catch (e) { toast('Não consegui desfazer: ' + e.message, true); refresh(); return; }
+  map.undoPos = null; map.undoNotes = null; map.undoFree = null;
+  for (const [id, p] of Object.entries(prev)) { map.pos[id] = p; map.pinned.add(id); map.data.canvas.pos[id] = p; }
+  free.forEach(id => { delete map.pos[id]; map.pinned.delete(id); delete map.data.canvas.pos[id]; });
+  back.forEach(o => { const n = cur.get(o.id); n.x = o.x; n.y = o.y; n.w = o.w; n.h = o.h; });
+  drawMap(); fitView(true);
 }
 async function savePositions() {
   const batch = map.dirtyPos; map.dirtyPos = {};
   if (!Object.keys(batch).length) return;
+  const livre = ocupar();
   try { await api('PUT', '/api/canvas/pos', batch); } catch (e) { toast('Não salvei a posição: ' + e.message, true); Object.assign(map.dirtyPos, batch); }
+  finally { livre(); }
 }
 
 // ---------- seleção e conexões ----------
@@ -441,7 +654,7 @@ function linkModal(from, to) {
     e.preventDefault(); err.hidden = true;
     const p = ['postgresql', 'mysql', 'redis', 'mongodb', 'amqp', 'kafka', 'ssh'].includes(proto.value) ? 'tcp' : proto.value;
     try {
-      await api('POST', '/api/canvas/links', { from, to, port: +port.value, protocol: p, label: label.value || (p !== proto.value ? proto.value.toUpperCase() : '') });
+      await gravar('POST', '/api/canvas/links', { from, to, port: +port.value, protocol: p, label: label.value || (p !== proto.value ? proto.value.toUpperCase() : '') });
       close(); toast('Conexão criada.'); refresh();
     } catch (ex) { err.textContent = ex.message; err.hidden = false; }
   } },
@@ -456,7 +669,7 @@ function linkModal(from, to) {
 function linkInfo(e, nodes) {
   const del = e.manual ? h('button', { class: 'btn danger', onclick: async () => {
     if (!confirm('Apagar esta conexão do mapa?')) return;
-    try { await api('DELETE', '/api/canvas/links/' + e.id.replace('lnk:', '')); close(); refresh(); } catch (ex) { toast(ex.message, true); }
+    try { await gravar('DELETE', '/api/canvas/links/' + e.id.replace('lnk:', '')); close(); refresh(); } catch (ex) { toast(ex.message, true); }
   } }, 'Apagar conexão') : null;
   const close = modal('Conexão', h('div', null,
     h('table', null, h('tbody', null,
@@ -480,7 +693,7 @@ function drawSide() {
   side.classList.add('open');
   const conns = edges.filter(e => e.from === n.id || e.to === n.id);
   const netSel = h('select', { 'aria-label': 'Rede deste nó', onchange: async e => {
-    try { await api('PUT', '/api/canvas/node-net', { node: n.id, group: e.target.value }); map.pinned.delete(n.id); delete map.pos[n.id]; await api('PUT', '/api/canvas/pos', { [n.id]: { x: 0, y: 0, reset: true } }).catch(() => {}); refresh(); } catch (ex) { toast(ex.message, true); }
+    try { await gravar('PUT', '/api/canvas/node-net', { node: n.id, group: e.target.value }); map.pinned.delete(n.id); delete map.pos[n.id]; await gravar('PUT', '/api/canvas/pos', { [n.id]: { x: 0, y: 0, reset: true } }).catch(() => {}); refresh(); } catch (ex) { toast(ex.message, true); }
   } }, h('option', { value: '' }, '(rede descoberta / nenhuma)'), groups.filter(g => g.named).map(g => h('option', { value: g.id, selected: (map.data.canvas.node_net[n.id] || '') === g.id }, g.name)));
   const head = h('div', { class: 'side-head' },
     h('div', { class: 'side-icon ' + n.type }, svgIcon(n.type === 'server' ? 'server' : n.type === 'ghost' ? 'unknown' : n.kind)),
@@ -512,7 +725,7 @@ function drawSide() {
         h('button', { class: 'btn', onclick: () => serviceModal(sv0) }, 'Editar'),
         h('button', { class: 'btn danger', onclick: async () => {
           if (!confirm('Apagar o serviço "' + sv0.name + '" e as conexões dele?')) return;
-          try { await api('DELETE', '/api/canvas/services/' + sv0.id.replace('svc:', '')); map.selected = null; refresh(); } catch (ex) { toast(ex.message, true); }
+          try { await gravar('DELETE', '/api/canvas/services/' + sv0.id.replace('svc:', '')); map.selected = null; refresh(); } catch (ex) { toast(ex.message, true); }
         } }, 'Apagar')));
   } else {
     fill(side, head,
@@ -1586,14 +1799,26 @@ function bindClick(el, fn) {
 // (até 40 + um nó "+N"). Seguem o servidor: não se arrastam nem entram no filtro de redes.
 const CTR_R = 14, CTR_MAX = 40;
 
-// Quanto o arco de containers de um servidor sobe acima dele (mesma conta de drawOrbit).
-function orbitHeight(id) {
-  const s = servers.find(x => x.id === id);
-  const n = Math.min(((s && s.report && s.report.docker && s.report.docker.containers) || []).length, CTR_MAX + 1);
-  const A = Math.PI * 140 / 180;
-  let left = n, rad = NODE_R + 48;
-  while (left > 0) { left -= Math.max(1, Math.floor(A * rad / 32) + 1); if (left > 0) rad += 34; }
-  return n ? rad + CTR_R - 30 : 0;
+const containersDe = s => (s && s.report && s.report.docker && s.report.docker.installed && s.report.docker.containers) || [];
+const larguraDoSelo = qtd => 16 + ('▦ ' + qtd).length * 6.5;
+// Arco na metade de cima (de 200° a 340°): embaixo ficam o nome/IP do servidor e, dos lados,
+// os rótulos das ligações. Cada arco seguinte fica mais longe e cabe mais containers.
+const CTR_A0 = Math.PI * 200 / 180, CTR_A1 = Math.PI * 340 / 180;
+const cabeNoAnel = rad => Math.max(1, Math.floor((CTR_A1 - CTR_A0) * rad / 32) + 1);
+// Ângulo e raio de cada item do leque, do anel de dentro para o de fora.
+function pontosDoLeque(qtd) {
+  const pts = [];
+  for (let rad = NODE_R + 48; pts.length < qtd; rad += 34) {
+    const k = Math.min(cabeNoAnel(rad), qtd - pts.length);
+    for (let j = 0; j < k; j++) pts.push({ a: k === 1 ? -Math.PI / 2 : CTR_A0 + (CTR_A1 - CTR_A0) * j / (k - 1), rad });
+  }
+  return pts;
+}
+// Itens de um leque com os anéis completos e mais um de folga (até o tamanho máximo, que é fixo).
+function lequeComReserva(qtd) {
+  let cabem = 0, rad = NODE_R + 48;
+  while (cabem < qtd) { cabem += cabeNoAnel(rad); rad += 34; }
+  return Math.min(cabem + cabeNoAnel(rad), CTR_MAX + 1);
 }
 function drawOrbit(world, n, s, p, cs) {
   const open = map.ctrOpen.has(n.id);
@@ -1602,7 +1827,7 @@ function drawOrbit(world, n, s, p, cs) {
     try { localStorage.setItem('sentinela-ctr', JSON.stringify([...map.ctrOpen])); } catch (e) { /* sem storage */ }
     drawMap(); restoreFocus('b:' + n.id);
   };
-  const label = '▦ ' + cs.length, bw = 16 + label.length * 6.5;
+  const label = '▦ ' + cs.length, bw = larguraDoSelo(cs.length);
   const badge = sv('g', { class: 'ctr-badge' + (open ? ' on' : ''), transform: `translate(${p.x - NODE_R - bw + 10},${p.y - NODE_R - 4})`,
     'aria-label': (open ? 'Recolher' : 'Expandir') + ' os ' + cs.length + ' containers de ' + n.name, 'aria-pressed': String(open) },
     sv('title', null, (open ? 'Recolher' : 'Expandir') + ' containers'),
@@ -1615,29 +1840,20 @@ function drawOrbit(world, n, s, p, cs) {
   const list = cs.slice().sort(ctrSort), rest = list.length - CTR_MAX;
   const items = rest > 0 ? [...list.slice(0, CTR_MAX), null] : list;
   const layer = sv('g', { class: 'orbit' });
-  // Arco na metade de cima (de 200° a 340°): embaixo ficam o nome/IP do servidor e, dos lados,
-  // os rótulos das ligações. Cada arco seguinte fica mais longe e cabe mais containers.
-  const A0 = Math.PI * 200 / 180, A1 = Math.PI * 340 / 180;
-  let i = 0, rad = NODE_R + 48, ring = 0;
-  while (i < items.length) {
-    const k = Math.min(Math.max(1, Math.floor((A1 - A0) * rad / 32) + 1), items.length - i);
-    for (let j = 0; j < k; j++, i++) {
-      const a = k === 1 ? -Math.PI / 2 : A0 + (A1 - A0) * j / (k - 1), c = items[i];
-      const x = p.x + Math.cos(a) * rad, y = p.y + Math.sin(a) * rad;
-      const color = c ? ctrColor(c) : 'var(--muted)';
-      const go = () => c ? openContainer(s, c.name) : (map.selected = s.id, map.ctr = null, drawMap(), drawSide());
-      layer.append(sv('line', { x1: p.x + Math.cos(a) * NODE_R, y1: p.y + Math.sin(a) * NODE_R, x2: x - Math.cos(a) * CTR_R, y2: y - Math.sin(a) * CTR_R, class: 'cline' }));
-      const g = sv('g', { class: 'cnode' + (c && map.selected === s.id && map.ctr === c.name ? ' sel' : ''), transform: `translate(${x},${y})`,
-        'aria-label': c ? 'Container ' + c.name + ', ' + (CTR_STATE[c.state] || c.state) : 'Mais ' + rest + ' containers' },
-        sv('title', null, c ? c.name + '\n' + (showIPs ? c.image : ipMask(c.image)) + '\n' + (CTR_STATE[c.state] || c.state) + (c.health ? ' · ' + (CTR_HEALTH[c.health] || c.health) : '') : 'Mais ' + rest + ' containers (ver no painel)'),
-        sv('circle', { r: CTR_R, class: 'cbody', style: 'stroke:' + color }),
-        c ? svIcon('docker', 0, 0, 14, color) : sv('text', { y: 4, class: 'cmore' }, '+' + rest));
-      g.dataset.fk = 'o:' + s.id + ':' + (c ? c.name : '+');
-      bindClick(g, go);
-      layer.append(g);
-    }
-    rad += 34; ring++;
-  }
+  pontosDoLeque(items.length).forEach(({ a, rad }, i) => {
+    const c = items[i], x = p.x + Math.cos(a) * rad, y = p.y + Math.sin(a) * rad;
+    const color = c ? ctrColor(c) : 'var(--muted)';
+    const go = () => c ? openContainer(s, c.name) : (map.selected = s.id, map.ctr = null, drawMap(), drawSide());
+    layer.append(sv('line', { x1: p.x + Math.cos(a) * NODE_R, y1: p.y + Math.sin(a) * NODE_R, x2: x - Math.cos(a) * CTR_R, y2: y - Math.sin(a) * CTR_R, class: 'cline' }));
+    const g = sv('g', { class: 'cnode' + (c && map.selected === s.id && map.ctr === c.name ? ' sel' : ''), transform: `translate(${x},${y})`,
+      'aria-label': c ? 'Container ' + c.name + ', ' + (CTR_STATE[c.state] || c.state) : 'Mais ' + rest + ' containers' },
+      sv('title', null, c ? c.name + '\n' + (showIPs ? c.image : ipMask(c.image)) + '\n' + (CTR_STATE[c.state] || c.state) + (c.health ? ' · ' + (CTR_HEALTH[c.health] || c.health) : '') : 'Mais ' + rest + ' containers (ver no painel)'),
+      sv('circle', { r: CTR_R, class: 'cbody', style: 'stroke:' + color }),
+      c ? svIcon('docker', 0, 0, 14, color) : sv('text', { y: 4, class: 'cmore' }, '+' + rest));
+    g.dataset.fk = 'o:' + s.id + ':' + (c ? c.name : '+');
+    bindClick(g, go);
+    layer.append(g);
+  });
   wrap.append(layer, badge);
   return wrap;
 }
@@ -1655,7 +1871,7 @@ function serviceModal(svc) {
   const form = h('form', { onsubmit: async e => {
     e.preventDefault(); err.hidden = true;
     try {
-      const r = await api('POST', '/api/canvas/services', { id: edit ? svc.id : '', name: name.value, kind: kind.value, host: host.value, port: +port.value || 0, notes: notes.value });
+      const r = await gravar('POST', '/api/canvas/services', { id: edit ? svc.id : '', name: name.value, kind: kind.value, host: host.value, port: +port.value || 0, notes: notes.value });
       close(); toast(edit ? 'Serviço atualizado.' : 'Serviço adicionado ao mapa.'); map.selected = r.id; refresh();
     } catch (ex) { err.textContent = ex.message; err.hidden = false; }
   } },
@@ -1679,7 +1895,7 @@ function groupModal(g) {
   const groups = (map.data && map.data.canvas.groups) || [];
   const form = h('form', { onsubmit: async e => {
     e.preventDefault(); err.hidden = true;
-    try { await api('POST', '/api/canvas/groups', { id: edit ? g.id : '', name: name.value, kind: kind.value, cidr: cidr.value, color: color.value }); close(); toast(edit ? 'Rede atualizada.' : 'Rede criada.'); refresh(); }
+    try { await gravar('POST', '/api/canvas/groups', { id: edit ? g.id : '', name: name.value, kind: kind.value, cidr: cidr.value, color: color.value }); close(); toast(edit ? 'Rede atualizada.' : 'Rede criada.'); refresh(); }
     catch (ex) { err.textContent = ex.message; err.hidden = false; }
   } },
     h('label', { class: 'field' }, h('span', null, 'Nome'), name),
@@ -1691,10 +1907,457 @@ function groupModal(g) {
       h('button', { class: 'btn small', type: 'button', onclick: () => { close(); groupModal(x); } }, 'Editar'),
       h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
         if (!confirm('Apagar a rede "' + x.name + '"? Os nós continuam no mapa.')) return;
-        try { await api('DELETE', '/api/canvas/groups/' + x.id.replace('grp:', '')); close(); refresh(); } catch (ex) { toast(ex.message, true); }
+        try { await gravar('DELETE', '/api/canvas/groups/' + x.id.replace('grp:', '')); close(); refresh(); } catch (ex) { toast(ex.message, true); }
       } }, 'Apagar'))))) : null,
     err, h('div', { class: 'form-actions' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancelar'), h('button', { class: 'btn primary' }, edit ? 'Salvar' : 'Criar rede')));
   const close = modal(edit ? 'Editar rede' : 'Nova rede', form);
+}
+
+// ---------- quadros (retângulos coloridos atrás dos nós) ----------
+// Só desenho: separam servidores visualmente, como as notas do n8n. O conteúdo é do usuário:
+// vai sempre por textContent/h()/sv(), nunca por innerHTML.
+
+const NOTE_COLORS = ['#4cc2ff', '#3fb950', '#d29922', '#f85149', '#a371f7', '#e879b9', '#8b98a8'];
+const NOTE_W = 420, NOTE_H = 280, NOTE_MINW = 160, NOTE_MINH = 120, NOTE_MAX = 6000;
+const NOTE_PAD = 16, NOTE_LH = 18;
+const NOTE_FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const notesOf = () => (map.data && map.data.canvas.notes) || [];
+const noteColor = c => /^#[0-9a-f]{6}$/i.test(c) ? c : NOTE_COLORS[6];
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+// Largura de um texto no tamanho do quadro (canvas 2D; sem ele, estimativa por caractere).
+let measureCtx;
+function textWidth(str, font) {
+  if (measureCtx === undefined) { try { measureCtx = document.createElement('canvas').getContext('2d'); } catch (e) { measureCtx = null; } }
+  if (!measureCtx) return str.length * 7.2;
+  measureCtx.font = font; return measureCtx.measureText(str).width;
+}
+const NOTE_TITLE_FONT = '700 15px ' + NOTE_FONT, NOTE_TEXT_FONT = '13px ' + NOTE_FONT;
+// Quebra o texto em linhas que cabem em maxW; respeita as quebras do usuário e parte palavras maiores que a linha.
+function wrapText(text, maxW, font) {
+  const lines = [];
+  for (const para of String(text).split('\n')) {
+    let cur = '';
+    for (const word of para.split(' ')) {
+      const trial = cur ? cur + ' ' + word : word;
+      if (textWidth(trial, font) <= maxW) { cur = trial; continue; }
+      if (cur) lines.push(cur);
+      cur = '';
+      if (textWidth(word, font) <= maxW) { cur = word; continue; }
+      for (const ch of word) { // palavra sem espaço maior que a linha
+        if (cur && textWidth(cur + ch, font) > maxW) { lines.push(cur); cur = ch; } else cur += ch;
+      }
+    }
+    lines.push(cur);
+  }
+  return lines;
+}
+function ellipsize(str, maxW, font) {
+  if (textWidth(str, font) <= maxW) return str;
+  let t = Array.from(str);
+  while (t.length && textWidth(t.join('') + '…', font) > maxW) t.pop();
+  return t.join('').trimEnd() + '…';
+}
+// Medidas do cabeçalho (título + texto) para uma largura: usadas no desenho e no Organizar.
+function noteHead(nt, w) {
+  const maxW = w - 2 * NOTE_PAD, title = nt.title ? ellipsize(nt.title, maxW, NOTE_TITLE_FONT) : '';
+  const lines = nt.text ? wrapText(nt.text, maxW, NOTE_TEXT_FONT) : [];
+  const first = title ? 54 : 30;
+  const last = lines.length ? first + (lines.length - 1) * NOTE_LH : title ? 30 : 0;
+  return { title, lines, first, height: last ? last + 22 : NOTE_PAD };
+}
+
+function notesBounds() {
+  const l = notesOf();
+  if (!l.length) return null;
+  const x0 = Math.min(...l.map(n => n.x)) - 40, y0 = Math.min(...l.map(n => n.y)) - 40;
+  return { x: x0, y: y0, w: Math.max(...l.map(n => n.x + n.w)) + 40 - x0, h: Math.max(...l.map(n => n.y + n.h)) + 40 - y0 };
+}
+
+// Preenche o conteúdo do quadro (retângulo, textos e alça) para o tamanho atual; também usado ao redimensionar.
+function paintNote(g, nt) {
+  const hd = noteHead(nt, nt.w);
+  const room = Math.max(0, Math.floor((nt.h - 22 - hd.first) / NOTE_LH) + 1); // linhas que cabem na altura
+  let lines = hd.lines;
+  if (lines.length > room) { lines = lines.slice(0, room); if (room) lines[room - 1] = ellipsize(lines[room - 1] + '…', nt.w - 2 * NOTE_PAD, NOTE_TEXT_FONT); }
+  fill(g,
+    sv('title', null, (nt.title || 'Quadro') + ' · arraste para mover, clique para editar'),
+    sv('rect', { class: 'note-bg', width: nt.w, height: nt.h, rx: 14 }),
+    hd.title ? sv('text', { class: 'note-title', x: NOTE_PAD, y: 30 }, hd.title) : null,
+    lines.length ? sv('text', { class: 'note-text', x: NOTE_PAD, y: hd.first }, lines.map((l, i) => sv('tspan', { x: NOTE_PAD, dy: i ? NOTE_LH : 0 }, l))) : null,
+    sv('g', { class: 'note-handle', transform: `translate(${nt.w - 22},${nt.h - 22})` },
+      sv('title', null, 'Arraste para redimensionar'),
+      sv('rect', { width: 22, height: 22, fill: 'transparent' }),
+      sv('path', { d: 'M17 7L7 17 M17 12L12 17' })));
+}
+
+function drawNote(nt) {
+  const g = sv('g', { class: 'note', style: '--note:' + noteColor(nt.color), transform: `translate(${nt.x},${nt.y})`, tabindex: 0, role: 'button',
+    'data-fk': 'q:' + nt.id, 'aria-label': 'Quadro ' + (nt.title || 'sem título') + (nt.text ? ': ' + nt.text.replace(/\s+/g, ' ').slice(0, 120) : '') + '. Enter para editar' });
+  paintNote(g, nt);
+  g.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); noteModal(nt); } });
+  g.addEventListener('pointerdown', e => {
+    if (e.button || map.linking) return;
+    e.stopPropagation();
+    if (e.target.closest('.note-handle')) resizeNote(g, nt, e); else dragNote(g, nt, e);
+  });
+  return g;
+}
+
+const noteGeo = ({ id, x, y, w, h }) => ({ id, x, y, w, h });
+
+// Grava um quadro; devolve o que o servidor guardou. Em falha, avisa e devolve null.
+async function saveNote(nt) {
+  try { return await gravar('POST', '/api/canvas/notes', nt); } catch (e) { toast('Não salvei o quadro: ' + e.message, true); return null; }
+}
+
+// Arrastar o quadro leva junto os nós cujo centro estava dentro dele no início do gesto.
+// Abaixo de 4 px conta como clique (abre a edição). Só grava depois de soltar, quadro e nós juntos; se
+// falhar, todos voltam para onde estavam (a tela não fica diferente do que está salvo).
+function dragNote(g, nt, e) {
+  const start = { x: e.clientX, y: e.clientY }, orig = { x: nt.x, y: nt.y };
+  const inside = [...model().nodes.keys()].filter(id => {
+    const p = map.pos[id];
+    return p && map.shown && map.shown.has(id) && p.x >= nt.x && p.x <= nt.x + nt.w && p.y >= nt.y && p.y <= nt.y + nt.h;
+  });
+  const els = new Map([...map.world.querySelectorAll('.mnode')].map(el => [el.dataset.fk, el]));
+  const before = new Map(inside.map(id => [id, { p: { ...map.pos[id] }, pinned: map.pinned.has(id), dirty: map.dirtyPos[id] }]));
+  let moved = false;
+  const move = ev => {
+    const dx = (ev.clientX - start.x) / map.view.k, dy = (ev.clientY - start.y) / map.view.k;
+    if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+    moved = true;
+    nt.x = clamp(Math.round(orig.x + dx), -1e5, 1e5); nt.y = clamp(Math.round(orig.y + dy), -1e5, 1e5);
+    g.setAttribute('transform', `translate(${nt.x},${nt.y})`);
+    g.classList.add('dragging');
+    for (const id of inside) {
+      const b = before.get(id).p;
+      map.pos[id] = { x: Math.round(b.x + nt.x - orig.x), y: Math.round(b.y + nt.y - orig.y) };
+      const el = els.get('n:' + id);
+      if (el) {
+        el.setAttribute('transform', `translate(${map.pos[id].x},${map.pos[id].y})`);
+        if (el.orbit) el.orbit.setAttribute('transform', `translate(${map.pos[id].x - b.x},${map.pos[id].y - b.y})`);
+      }
+    }
+  };
+  gesto(g, e, move, async ev => {
+    if (!moved) { if (ev.type === 'pointerup') noteModal(nt); return; }
+    inside.forEach(id => { map.pinned.add(id); }); // senão o autoLayout do próximo desenho os leva embora
+    drawMap();
+    const pos = {};
+    inside.forEach(id => { pos[id] = map.pos[id]; delete map.dirtyPos[id]; }); // vão junto com o quadro
+    try { await gravar('PUT', '/api/canvas/layout', { pos, notes: [noteGeo(nt)] }); }
+    catch (err) {
+      toast('Não salvei o quadro: ' + err.message, true);
+      nt.x = orig.x; nt.y = orig.y;
+      for (const [id, b] of before) {
+        map.pos[id] = b.p;
+        if (!b.pinned) map.pinned.delete(id);
+        if (b.dirty) { map.dirtyPos[id] = b.dirty; clearTimeout(posTimer); posTimer = setTimeout(savePositions, 600); }
+      }
+      drawMap(); refresh();
+    }
+  });
+}
+
+// Alça do canto inferior direito: muda só o tamanho; os nós não se mexem.
+function resizeNote(g, nt, e) {
+  const start = { x: e.clientX, y: e.clientY }, orig = { w: nt.w, h: nt.h };
+  let moved = false;
+  gesto(g, e, ev => {
+    const dx = (ev.clientX - start.x) / map.view.k, dy = (ev.clientY - start.y) / map.view.k;
+    if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+    moved = true;
+    nt.w = clamp(Math.round(orig.w + dx), NOTE_MINW, NOTE_MAX); nt.h = clamp(Math.round(orig.h + dy), NOTE_MINH, NOTE_MAX);
+    paintNote(g, nt);
+  }, async () => {
+    if (moved && !await saveNote({ ...nt })) { nt.w = orig.w; nt.h = orig.h; paintNote(g, nt); }
+  });
+}
+
+// ---------- organizar ----------
+// O cálculo é feito por funções puras (entram nós, posições e quadros; saem posições e quadros), que rodam
+// no Node sem navegador. head(nt, w) é a altura do cabeçalho do quadro; caixa(nó), o espaço que ele ocupa;
+// area(rede, membros, posições), o retângulo da rede. Quem está numa rede anda em bloco com os outros membros
+// dela: o bloco entra na grade como uma peça só, do tamanho da área, e por isso ninguém de fora cai dentro.
+
+const porTipo = (a, b) => TYPE_ORDER[a.type] - TYPE_ORDER[b.type] || a.name.localeCompare(b.name);
+const porNome = (a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' }) || (a.id < b.id ? -1 : 1);
+const colunasDaGrade = n => Math.min(n, 28, Math.max(2, Math.ceil(Math.sqrt(n * 1.6))));
+
+// Dono de cada nó: o quadro de cima (o último da lista) que contém o centro dele.
+function donosDosNos(nodes, pos, notes) {
+  const dono = new Map();
+  for (const n of nodes) {
+    const p = pos[n.id];
+    if (!p) continue;
+    for (const nt of notes) if (p.x >= nt.x && p.x <= nt.x + nt.w && p.y >= nt.y && p.y <= nt.y + nt.h) dono.set(n.id, nt.id);
+  }
+  return dono;
+}
+
+// Peças de uma arrumação: um nó solto, ou uma rede com os membros já arrumados por dentro(). Cada uma tem a caixa
+// em volta da âncora (o nó; na rede, o meio dos membros na altura da primeira linha) e a margem que pede do quadro.
+function pecas(nodes, { caixa, area }, dentro) {
+  const feitas = new Set(), out = [];
+  for (const n of nodes) {
+    if (!n.group) { out.push({ id: n.id, rel: { [n.id]: { x: 0, y: 0 } }, caixa: caixa(n), margem: margem(caixa(n)) }); continue; }
+    if (feitas.has(n.group)) continue;
+    feitas.add(n.group);
+    const mem = nodes.filter(m => m.group === n.group), pos = dentro(mem), ps = Object.values(pos);
+    const ax = Math.round((Math.min(...ps.map(p => p.x)) + Math.max(...ps.map(p => p.x))) / 2), ay = Math.min(...ps.map(p => p.y));
+    const rel = deslocar(pos, -ax, -ay), r = area(n.group, mem, rel), c = { l: -r.x0, r: r.x1, t: -r.y0, b: r.y1 };
+    out.push({ id: n.group, rel, caixa: c, margem: c });
+  }
+  return out;
+}
+const soNos = (nodes, caixa) => nodes.map(n => ({ id: n.id, rel: { [n.id]: { x: 0, y: 0 } }, caixa: caixa(n), margem: margem(caixa(n)) }));
+// Posição dos nós de cada peça já colocada (x, y) e o retângulo que elas pedem, com as margens.
+const posDasPecas = ps => Object.assign({}, ...ps.map(p => deslocar(p.rel, p.x, p.y)));
+const retDasPecas = ps => unir(ps.map(p => noLugar(p.margem, p)));
+
+// Coloca as peças, na ordem, numa grade de cols colunas.
+function emGrade(ps, cols) {
+  ps.forEach((p, i) => { p.c = i % cols; p.l = Math.floor(i / cols); });
+  const X = passos(ps, 'c', 'l', 'r', CW, GX), Y = passos(ps, 'l', 't', 'b', RH, GY);
+  ps.forEach(p => { p.x = X[p.c]; p.y = Y[p.l]; });
+  return ps;
+}
+// A grade de um grupo de nós na ordem cmp, com as redes em bloco (no lugar do primeiro membro). max: largura que não pode passar.
+function gradeDe(nodes, cmp, medidas, max = Infinity) {
+  const l = [...nodes].sort(cmp);
+  const ps = pecas(l, medidas, mem => posDasPecas(emGrade(soNos(mem, medidas.caixa), colunasDaGrade(mem.length))));
+  let cols = colunasDaGrade(ps.length);
+  for (; ; cols--) { emGrade(ps, cols); const r = retDasPecas(ps); if (cols <= 1 || r.x1 - r.x0 <= max) return ps; }
+}
+
+// Por tipo e Por nome: cada quadro fica com os nós que já estavam dentro dele (em grade, na ordem cmp),
+// encolhe/cresce para caber nós + título/texto, os quadros se alinham em linhas sem se sobrepor, e os nós de
+// fora (arrumados por fora(), em qualquer origem) vão para baixo deles.
+function arrumarEmGrade(nodes, pos, notes, { cmp, fora, head, caixa, area }) {
+  const GAP = 80, MAXW = 2600;
+  const dono = donosDosNos(nodes, pos, notes);
+  const newPos = {}, geo = {};
+  const order = [...notes].sort((a, b) => Math.round(a.y / 200) - Math.round(b.y / 200) || a.x - b.x);
+  let cx = 0, cy = 0, rowH = 0;
+  for (const nt of order) {
+    const mem = nodes.filter(n => dono.get(n.id) === nt.id);
+    const ps = mem.length ? gradeDe(mem, cmp, { caixa, area }, NOTE_MAX - 2 * NOTE_PAD) : [];
+    const r = retDasPecas(ps), innerW = r ? r.x1 - r.x0 : 0;
+    const w = clamp(Math.ceil(Math.max(300, innerW + 2 * NOTE_PAD)), NOTE_MINW, NOTE_MAX);
+    const hd = head(nt, w), need = hd + (r ? r.y1 - r.y0 : 0) + NOTE_PAD;
+    const hgt = r ? clamp(Math.ceil(need), NOTE_MINH, NOTE_MAX) : clamp(Math.max(nt.h, Math.ceil(need)), NOTE_MINH, NOTE_MAX);
+    const wFinal = r ? w : clamp(Math.max(nt.w, 300), NOTE_MINW, NOTE_MAX);
+    if (cx > 0 && cx + wFinal > MAXW) { cx = 0; cy += rowH + GAP; rowH = 0; }
+    geo[nt.id] = { x: cx, y: cy, w: wFinal, h: hgt };
+    if (r) Object.assign(newPos, inteiras(deslocar(posDasPecas(ps), cx + (wFinal - innerW) / 2 - r.x0, cy + hd - r.y0)));
+    cx += wFinal + GAP; rowH = Math.max(rowH, hgt);
+  }
+  const rest = nodes.filter(n => !dono.has(n.id));
+  if (rest.length) {
+    const got = fora(rest), l = rest.filter(n => got[n.id]);
+    const redes = [...new Set(l.map(n => n.group).filter(Boolean))].map(g => area(g, l.filter(n => n.group === g), got));
+    const r = unir([...l.map(n => noLugar(margem(caixa(n)), got[n.id])), ...redes]);
+    const y = notes.length ? Math.max(...Object.values(geo).map(q => q.y + q.h)) + GAP : 0;
+    Object.assign(newPos, inteiras(deslocar(Object.fromEntries(l.map(n => [n.id, got[n.id]])), -r.x0, y - r.y0)));
+  }
+  return { pos: newPos, notes: geo };
+}
+const inteiras = pos => Object.fromEntries(Object.entries(pos).map(([id, p]) => [id, { x: Math.round(p.x), y: Math.round(p.y) }]));
+
+// Agrupa valores próximos (até tol do primeiro do grupo) e devolve o número do grupo de cada id, em ordem.
+function faixas(ids, val, tol) {
+  const out = new Map();
+  let k = -1, ini = -Infinity;
+  [...ids].sort((a, b) => val(a) - val(b)).forEach(id => {
+    if (val(id) - ini > tol) { k++; ini = val(id); }
+    out.set(id, k);
+  });
+  return out;
+}
+
+// Endireita as peças (que chegam com x, y de agora) numa grade a partir da primeira, sem trocar a ordem
+// esquerda-direita e cima-baixo. Célula ocupada, ou onde a peça bate em algo fixo, empurra para a próxima coluna.
+function endireitar(ps, bate = () => false) {
+  const porId = new Map(ps.map(p => [p.id, p])), ids = [...porId.keys()];
+  const x0 = Math.min(...ps.map(p => p.x)), y0 = Math.min(...ps.map(p => p.y));
+  const col = faixas(ids, id => porId.get(id).x, CW / 2), lin = faixas(ids, id => porId.get(id).y, RH / 2);
+  const ordem = [...ps].sort((a, b) => lin.get(a.id) - lin.get(b.id) || col.get(a.id) - col.get(b.id) || a.x - b.x || a.y - b.y || (a.id < b.id ? -1 : 1));
+  ordem.forEach(p => { p.min = col.get(p.id); p.l = lin.get(p.id); });
+  const Y = passos(ps, 'l', 't', 'b', RH, GY);
+  for (;;) { // cada volta empurra pelo menos uma peça para a direita: acaba quando todas passam do que é fixo
+    const usadas = new Set();
+    ordem.forEach(p => { p.c = p.min; while (usadas.has(p.c + ',' + p.l)) p.c++; usadas.add(p.c + ',' + p.l); });
+    const X = passos(ps, 'c', 'l', 'r', CW, GX);
+    ps.forEach(p => { p.x = Math.round(x0 + X[p.c]); p.y = Math.round(y0 + Y[p.l]); });
+    const ruins = ps.filter(bate);
+    if (!ruins.length) return ps;
+    ruins.forEach(p => { p.min = p.c + 1; });
+  }
+}
+// Peças de um grupo de nós nas posições de agora; os membros de cada rede já saem endireitados entre si.
+function pecasNoLugar(nodes, pos, { caixa, area }) {
+  const ps = pecas(nodes, { caixa, area }, mem => posDasPecas(endireitar(soNos(mem, caixa).map(p => ({ ...p, ...pos[p.id] })))));
+  ps.forEach(p => {
+    const at = Object.keys(p.rel).map(id => pos[id]), xs = at.map(q => q.x);
+    p.x = (Math.min(...xs) + Math.max(...xs)) / 2; p.y = Math.min(...at.map(q => q.y));
+  });
+  return ps;
+}
+
+// Alinha topo e esquerda dos quadros quase alinhados e afasta (para a direita ou para baixo, o que for
+// mais perto) os que se sobrepõem. No resultado, dois topos (ou esquerdas) são iguais ou distam mais que TOL.
+function alinharQuadros(rects) {
+  const TOL = 60, FOLGA = 20;
+  const porId = new Map(rects.map(r => [r.id, r]));
+  const lin = faixas([...porId.keys()], id => porId.get(id).y, TOL);
+  const postos = [];
+  const encaixa = (v, vals) => { const p = vals.find(p => Math.abs(p - v) <= TOL); return p === undefined ? v : p; };
+  const avanca = (v, vals) => { // só para a frente, para o afastamento terminar
+    for (let p; (p = vals.find(p => p !== v && Math.abs(p - v) <= TOL)) !== undefined;) v = p > v ? p : p + TOL + 1;
+    return v;
+  };
+  for (const r of [...rects].sort((a, b) => lin.get(a.id) - lin.get(b.id) || a.x - b.x || a.y - b.y || (a.id < b.id ? -1 : 1))) {
+    const xs = postos.map(p => p.x), ys = postos.map(p => p.y);
+    let x = encaixa(r.x, xs), y = encaixa(r.y, ys);
+    for (let hit; (hit = postos.find(p => x < p.x + p.w && p.x < x + r.w && y < p.y + p.h && p.y < y + r.h));) {
+      const dx = hit.x + hit.w + FOLGA - x, dy = hit.y + hit.h + FOLGA - y;
+      if (dx <= dy) x = avanca(x + dx, xs); else y = avanca(y + dy, ys);
+    }
+    postos.push({ id: r.id, x, y, w: r.w, h: r.h });
+  }
+  return new Map(postos.map(({ id, ...g }) => [id, g]));
+}
+
+function alinharUmaVez(nodes, pos, notes, { head, caixa, area }) {
+  const dono = donosDosNos(nodes, pos, notes);
+  const rel = new Map(); // posição dos nós em relação ao canto do quadro
+  const blocos = notes.map(nt => {
+    const mem = nodes.filter(n => dono.get(n.id) === nt.id);
+    let { w, h } = nt;
+    if (mem.length) {
+      const ps = pecasNoLugar(mem, pos, { caixa, area });
+      const r = retDasPecas(endireitar(ps));
+      const dx = Math.ceil(Math.max(NOTE_PAD - r.x0, -nt.x)), dy = Math.ceil(Math.max(Math.ceil(head(nt, nt.w)) - r.y0, -nt.y));
+      rel.set(nt.id, deslocar(posDasPecas(ps), dx, dy));
+      // o quadro só cresce, se precisar
+      w = clamp(Math.ceil(Math.max(w, r.x1 + dx + NOTE_PAD)), NOTE_MINW, NOTE_MAX);
+      h = clamp(Math.ceil(Math.max(h, r.y1 + dy + NOTE_PAD)), NOTE_MINH, NOTE_MAX);
+    }
+    return { id: nt.id, x: nt.x, y: nt.y, w, h };
+  });
+  const geo = alinharQuadros(blocos), newPos = {};
+  for (const [nid, got] of rel) Object.assign(newPos, inteiras(deslocar(got, geo.get(nid).x, geo.get(nid).y)));
+  const rest = nodes.filter(n => !dono.has(n.id) && pos[n.id]);
+  if (rest.length) {
+    const rects = [...geo.values()].map(r => ({ x0: r.x - GX, y0: r.y - GY, x1: r.x + r.w + GX, y1: r.y + r.h + GY }));
+    Object.assign(newPos, inteiras(posDasPecas(endireitar(pecasNoLugar(rest, pos, { caixa, area }), p => rects.some(r => cruzam(noLugar(p.caixa, p), r))))));
+  }
+  return { pos: newPos, notes: Object.fromEntries(geo) };
+}
+
+// Alinhar colunas e linhas: repete o passo até parar de mudar (desviar de um quadro pode deixar uma coluna
+// vazia, que o passo seguinte fecha), para uma segunda aplicação não mexer em nada.
+function alinhar(nodes, pos, notes, medidas) {
+  let atual = notes, p = pos, out, antes;
+  for (let i = 0; i < 10; i++) {
+    out = alinharUmaVez(nodes, p, atual, medidas);
+    p = { ...p, ...out.pos }; atual = atual.map(nt => ({ ...nt, ...out.notes[nt.id] }));
+    const agora = JSON.stringify([nodes.map(n => p[n.id]), atual.map(n => [n.x, n.y, n.w, n.h])]);
+    if (agora === antes) break;
+    antes = agora;
+  }
+  return out;
+}
+
+// Os nós de fora dos quadros em "Por tipo": o autoLayout só com eles, como se nenhum estivesse fixo.
+function foraPorTipo(rest, groups, edges) {
+  const nodes = new Map(rest.map(n => [n.id, n]));
+  const savePos = map.pos, savePin = map.pinned;
+  map.pos = {}; map.pinned = new Set();
+  try { autoLayout(nodes, groups, edges.filter(e => nodes.has(e.from) && nodes.has(e.to))); return map.pos; }
+  finally { map.pos = savePos; map.pinned = savePin; }
+}
+
+// modo: 'tipo', 'nome' ou 'alinhar'. "Por tipo" sem quadros só solta as posições (o autoLayout alinha);
+// o resto grava tudo como fixo, de uma vez, antes de mexer na tela. Dá para desfazer.
+async function organizar(modo) {
+  clearTimeout(posTimer); await savePositions();
+  const { nodes, groups, edges } = model();
+  const notes = notesOf(), oldFixed = new Set(map.pinned), oldPos = {};
+  for (const id of nodes.keys()) if (map.pos[id]) oldPos[id] = { x: map.pos[id].x, y: map.pos[id].y };
+
+  if (modo === 'tipo' && !notes.length) {
+    const prev = {}, reset = {};
+    map.pinned.forEach(id => { if (map.pos[id]) prev[id] = { x: map.pos[id].x, y: map.pos[id].y }; reset[id] = { x: 0, y: 0, reset: true }; });
+    try { if (Object.keys(reset).length) await gravar('PUT', '/api/canvas/pos', reset); } catch (e) { toast(e.message, true); return; }
+    if (Object.keys(prev).length) { map.undoPos = prev; map.undoNotes = null; map.undoFree = null; }
+    map.pinned.clear(); map.pos = {};
+    if (map.data) map.data.canvas.pos = {};
+    drawMap(); fitView(true);
+    return;
+  }
+
+  const lista = [...nodes.values()].filter(n => map.pos[n.id]);
+  const medidas = { head: (nt, w) => noteHead(nt, w).height, ...medidasDoMapa(groups) };
+  const res = modo === 'alinhar' ? alinhar(lista, oldPos, notes, medidas)
+    : arrumarEmGrade(lista, oldPos, notes, { ...medidas, cmp: modo === 'nome' ? porNome : porTipo,
+      fora: modo === 'nome' ? rest => posDasPecas(gradeDe(rest, porNome, medidas)) : rest => foraPorTipo(rest, groups, edges) });
+  const newPos = res.pos;
+  Object.keys(newPos).forEach(id => { if (Math.abs(newPos[id].x) > 1e5 || Math.abs(newPos[id].y) > 1e5) delete newPos[id]; });
+
+  // desfazer guarda só o que mudou; sem mudança nenhuma, não grava e mantém o desfazer anterior
+  const prev = {};
+  oldFixed.forEach(id => { const a = oldPos[id], b = newPos[id]; if (a && b && (a.x !== b.x || a.y !== b.y)) prev[id] = a; });
+  const free = Object.keys(newPos).filter(id => !oldFixed.has(id));
+  const mudados = notes.filter(o => { const r = res.notes[o.id]; return o.x !== r.x || o.y !== r.y || o.w !== r.w || o.h !== r.h; }).map(o => ({ ...o }));
+  if (!Object.keys(prev).length && !free.length && !mudados.length) { toast('Já está arrumado.'); return; }
+
+  try { await gravar('PUT', '/api/canvas/layout', { pos: newPos, notes: notes.map(nt => ({ id: nt.id, ...res.notes[nt.id] })) }); }
+  catch (e) { toast('Não consegui organizar: ' + e.message, true); refresh(); return; }
+  map.undoPos = prev; map.undoFree = free; map.undoNotes = mudados;
+  notes.forEach(nt => Object.assign(nt, res.notes[nt.id]));
+  map.dirtyPos = {}; map.pinned = new Set(Object.keys(newPos));
+  map.pos = { ...newPos }; map.data.canvas.pos = { ...newPos };
+  drawMap(); fitView(true);
+}
+
+function noteModal(nt) {
+  const edit = !!nt;
+  const title = h('input', { type: 'text', maxlength: 60, value: edit ? nt.title : '', placeholder: 'ex.: Produção' });
+  const text = h('textarea', { maxlength: 500, rows: 5, placeholder: 'opcional, até 500 caracteres (Enter quebra a linha)' });
+  text.value = edit ? nt.text : '';
+  let cor = edit ? noteColor(nt.color).toLowerCase() : NOTE_COLORS[0];
+  const custom = h('input', { type: 'color', value: cor, 'aria-label': 'Outra cor', title: 'Outra cor' });
+  const marca = () => swatches.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.cor === cor)));
+  const swatches = NOTE_COLORS.map(c => h('button', { type: 'button', class: 'swatch', 'data-cor': c, style: 'background:' + c, title: c, 'aria-label': 'Cor ' + c,
+    onclick: () => { cor = c; custom.value = c; marca(); } }));
+  custom.addEventListener('input', () => { cor = custom.value; marca(); });
+  marca();
+  const err = h('div', { class: 'error', hidden: true });
+  const form = h('form', { onsubmit: async e => {
+    e.preventDefault(); err.hidden = true;
+    let c = { x: 0, y: 0 };
+    if (!edit && map.view && map.el) { // nasce no centro da vista atual
+      const r = map.el.stage.getBoundingClientRect();
+      c = { x: (r.width / 2 - map.view.x) / map.view.k, y: (r.height / 2 - map.view.y) / map.view.k };
+    }
+    const body = edit ? { ...nt, title: title.value, text: text.value, color: cor }
+      : { title: title.value, text: text.value, color: cor, x: Math.round(c.x - NOTE_W / 2), y: Math.round(c.y - NOTE_H / 2), w: NOTE_W, h: NOTE_H };
+    try { await gravar('POST', '/api/canvas/notes', body); close(); toast(edit ? 'Quadro atualizado.' : 'Quadro criado.'); refresh(); }
+    catch (ex) { err.textContent = ex.message; err.hidden = false; }
+  } },
+    h('label', { class: 'field' }, h('span', null, 'Título'), title),
+    h('label', { class: 'field' }, h('span', null, 'Texto'), text),
+    h('div', { class: 'field' }, h('span', { style: 'display:block;font-size:12.5px;color:var(--muted);margin-bottom:4px' }, 'Cor'),
+      h('div', { class: 'swatches', role: 'group', 'aria-label': 'Cor do quadro' }, swatches, h('span', { class: 'swatch-custom' }, custom))),
+    err, h('div', { class: 'form-actions' },
+      edit ? h('button', { class: 'btn danger', type: 'button', style: 'margin-right:auto', onclick: async () => {
+        if (!confirm('Apagar o quadro "' + (nt.title || 'sem título') + '"? Os servidores continuam no mapa.')) return;
+        try { await gravar('DELETE', '/api/canvas/notes/' + nt.id.replace('note:', '')); close(); toast('Quadro apagado.'); refresh(); } catch (ex) { toast(ex.message, true); }
+      } }, 'Apagar') : null,
+      h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancelar'), h('button', { class: 'btn primary' }, edit ? 'Salvar' : 'Criar quadro')));
+  const close = modal(edit ? 'Editar quadro' : 'Novo quadro', form);
 }
 
 boot();

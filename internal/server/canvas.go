@@ -8,10 +8,12 @@ package server
 // Nada disso toca nos servidores: é só desenho e documentação no painel.
 
 import (
+	"math"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Canvas struct {
@@ -20,7 +22,22 @@ type Canvas struct {
 	Links    []*Link           `json:"links"`    // conexões manuais
 	Groups   []*Group          `json:"groups"`   // redes com nome
 	NodeNet  map[string]string `json:"node_net"` // id do nó -> id do grupo (sobrepõe a rede descoberta)
+	Notes    []*Note           `json:"notes"`    // quadros coloridos atrás dos nós
 }
+
+// Note: quadro (retângulo colorido com texto) desenhado atrás dos nós, só para separar visualmente.
+type Note struct {
+	ID    string  `json:"id"` // "note:<hex>"
+	Title string  `json:"title"`
+	Text  string  `json:"text"`
+	Color string  `json:"color"`
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	W     float64 `json:"w"`
+	H     float64 `json:"h"`
+}
+
+const maxNotes = 100
 
 type Point struct {
 	X     float64 `json:"x"`
@@ -109,19 +126,107 @@ func (a *App) hCanvasPos(w http.ResponseWriter, r *http.Request) {
 	a.store.Update(func(d *Data) {
 		c := d.canvas()
 		for id, p := range in {
-			if !reNodeID.MatchString(id) {
-				continue
+			if posValida(id, p) {
+				c.setPos(id, p)
 			}
-			if p.Reset { // volta a ser arrumado automaticamente
-				delete(c.Pos, id)
-				continue
-			}
-			if p.X < -1e5 || p.X > 1e5 || p.Y < -1e5 || p.Y > 1e5 {
-				continue
-			}
-			c.Pos[id] = Point{X: float64(int(p.X)), Y: float64(int(p.Y))}
 		}
 	})
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func foraDaFaixa(v, lo, hi float64) bool {
+	return math.IsNaN(v) || math.IsInf(v, 0) || v < lo || v > hi
+}
+
+func posValida(id string, p Point) bool {
+	return reNodeID.MatchString(id) && (p.Reset || !(foraDaFaixa(p.X, -1e5, 1e5) || foraDaFaixa(p.Y, -1e5, 1e5)))
+}
+
+// setPos grava uma posição já validada.
+func (c *Canvas) setPos(id string, p Point) {
+	if p.Reset { // volta a ser arrumado automaticamente
+		delete(c.Pos, id)
+		return
+	}
+	c.Pos[id] = Point{X: float64(int(p.X)), Y: float64(int(p.Y))}
+}
+
+// ---------- layout (posições + quadros de uma vez) ----------
+
+// noteGeo: a parte de um quadro que o layout muda (título, texto e cor ficam como estão).
+type noteGeo struct {
+	ID string  `json:"id"`
+	X  float64 `json:"x"`
+	Y  float64 `json:"y"`
+	W  float64 `json:"w"`
+	H  float64 `json:"h"`
+}
+
+// erroGeometria devolve a mensagem de recusa da posição/tamanho de um quadro, ou "".
+func erroGeometria(x, y, w, h float64) string {
+	switch {
+	case foraDaFaixa(x, -1e5, 1e5) || foraDaFaixa(y, -1e5, 1e5):
+		return "Posição inválida."
+	case foraDaFaixa(w, 160, 6000) || foraDaFaixa(h, 120, 6000):
+		return "Tamanho inválido (largura 160 a 6000, altura 120 a 6000)."
+	}
+	return ""
+}
+
+// hCanvasLayout grava posições de nós e geometria de quadros juntos: ou entra tudo, ou nada.
+func (a *App) hCanvasLayout(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Pos   map[string]Point `json:"pos"`
+		Notes []noteGeo        `json:"notes"`
+	}
+	if !readJSON(w, r, &in, 1<<18) {
+		return
+	}
+	if len(in.Pos) > 2000 {
+		writeErr(w, 422, "posições demais")
+		return
+	}
+	if len(in.Notes) > maxNotes {
+		writeErr(w, 422, "quadros demais")
+		return
+	}
+	for id, p := range in.Pos {
+		if !posValida(id, p) {
+			writeErr(w, 422, "Posição inválida.")
+			return
+		}
+	}
+	for _, n := range in.Notes {
+		if msg := erroGeometria(n.X, n.Y, n.W, n.H); msg != "" {
+			writeErr(w, 422, msg)
+			return
+		}
+	}
+	ok := true
+	a.store.UpdateNow(func(d *Data) {
+		c := d.canvas()
+		byID := make(map[string]*Note, len(c.Notes))
+		for _, n := range c.Notes {
+			byID[n.ID] = n
+		}
+		for _, n := range in.Notes {
+			if byID[n.ID] == nil {
+				ok = false
+				return
+			}
+		}
+		for _, n := range in.Notes {
+			q := byID[n.ID]
+			q.X, q.Y, q.W, q.H = math.Round(n.X), math.Round(n.Y), math.Round(n.W), math.Round(n.H)
+		}
+		for id, p := range in.Pos {
+			c.setPos(id, p)
+		}
+	})
+	if !ok {
+		writeErr(w, 404, "Quadro não encontrado.")
+		return
+	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -348,5 +453,78 @@ func (a *App) hNodeNet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 422, "Nó ou rede não encontrados.")
 		return
 	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---------- quadros ----------
+
+func (a *App) hNoteSave(w http.ResponseWriter, r *http.Request) {
+	var in Note
+	if !readJSON(w, r, &in, 1<<14) {
+		return
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	in.Text = strings.TrimSpace(strings.ReplaceAll(in.Text, "\r\n", "\n"))
+	geo := erroGeometria(in.X, in.Y, in.W, in.H)
+	switch {
+	case utf8.RuneCountInString(in.Title) > 60:
+		writeErr(w, 422, "Título longo demais (até 60 caracteres).")
+		return
+	case utf8.RuneCountInString(in.Text) > 500:
+		writeErr(w, 422, "Texto longo demais (até 500 caracteres).")
+		return
+	case !reColor.MatchString(in.Color):
+		writeErr(w, 422, "Cor inválida.")
+		return
+	case geo != "":
+		writeErr(w, 422, geo)
+		return
+	}
+	in.X, in.Y, in.W, in.H = math.Round(in.X), math.Round(in.Y), math.Round(in.W), math.Round(in.H)
+	const (
+		okSalvo = iota
+		okNaoExiste
+		okLotado
+	)
+	res := okNaoExiste
+	a.store.UpdateNow(func(d *Data) {
+		c := d.canvas()
+		if in.ID != "" {
+			for _, n := range c.Notes {
+				if n.ID == in.ID {
+					*n, res = in, okSalvo
+				}
+			}
+			return
+		}
+		if len(c.Notes) >= maxNotes {
+			res = okLotado
+			return
+		}
+		in.ID, res = "note:"+randHex(6), okSalvo
+		c.Notes = append(c.Notes, &in)
+	})
+	switch res {
+	case okNaoExiste:
+		writeErr(w, 404, "Quadro não encontrado.")
+	case okLotado:
+		writeErr(w, 422, "Limite de 100 quadros atingido.")
+	default:
+		writeJSON(w, 200, in)
+	}
+}
+
+func (a *App) hNoteDel(w http.ResponseWriter, r *http.Request) {
+	id := "note:" + r.PathValue("id")
+	a.store.UpdateNow(func(d *Data) {
+		c := d.canvas()
+		kept := c.Notes[:0]
+		for _, n := range c.Notes {
+			if n.ID != id {
+				kept = append(kept, n)
+			}
+		}
+		c.Notes = kept
+	})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

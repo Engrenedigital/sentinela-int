@@ -206,7 +206,7 @@ func (a *App) hNetMap(w http.ResponseWriter, r *http.Request) {
 	}{Nodes: nodes, Edges: []*mapEdge{}, Networks: []string{}}
 	a.store.View(func(d *Data) {
 		c := d.canvas()
-		out.Canvas = Canvas{Pos: c.Pos, NodeNet: c.NodeNet, Services: c.Services, Links: c.Links, Groups: c.Groups}
+		out.Canvas = Canvas{Pos: c.Pos, NodeNet: c.NodeNet, Services: c.Services, Links: c.Links, Groups: c.Groups, Notes: c.Notes}
 	})
 	if out.Canvas.Services == nil {
 		out.Canvas.Services = []*Service{}
@@ -216,6 +216,9 @@ func (a *App) hNetMap(w http.ResponseWriter, r *http.Request) {
 	}
 	if out.Canvas.Groups == nil {
 		out.Canvas.Groups = []*Group{}
+	}
+	if out.Canvas.Notes == nil {
+		out.Canvas.Notes = []*Note{}
 	}
 	var nets []string
 	for _, n := range nodes {
