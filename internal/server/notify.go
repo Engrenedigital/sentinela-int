@@ -175,16 +175,37 @@ func reportAlerts(name string, old, cur *reportT) (out [][2]string) {
 	if old.SSHD.PermitRootLogin != "yes" && old.SSHD.PermitRootLogin != "" && cur.SSHD.PermitRootLogin == "yes" {
 		out = append(out, [2]string{"security", "⚠️ " + name + ": o SSH voltou a aceitar root com senha"})
 	}
-	pct := func(r *reportT) float64 {
-		if r.DiskTotalGB == 0 {
-			return 0
-		}
-		return 100 * r.DiskUsedGB / r.DiskTotalGB
-	}
-	if p := pct(cur); p >= 90 && pct(old) < 90 {
+	if p := discoPct(cur); p >= discoCheio && discoPct(old) < discoCheio {
 		out = append(out, [2]string{"disk", fmt.Sprintf("💾 %s: disco / em %.0f%% (%.0f de %.0f GB)", name, p, cur.DiskUsedGB, cur.DiskTotalGB)})
 	}
 	return out
+}
+
+const (
+	discoCheio  = 90 // % de uso que gera aviso
+	discoRearme = 85 // abaixo disto o próximo aviso volta a valer
+)
+
+func discoPct(r *reportT) float64 {
+	if r.DiskTotalGB == 0 {
+		return 0
+	}
+	return 100 * r.DiskUsedGB / r.DiskTotalGB
+}
+
+// discoAvisado devolve a marca "já avisou" depois deste relatório. Entre os dois limites ela não muda,
+// para um disco que oscila em volta de 90% não gerar um aviso a cada volta.
+func discoAvisado(marca bool, r *reportT) bool {
+	p := discoPct(r)
+	switch {
+	case r.DiskTotalGB <= 0: // leitura falhou: não diz nada sobre o disco
+		return marca
+	case p >= discoCheio:
+		return true
+	case p < discoRearme:
+		return false
+	}
+	return marca
 }
 
 // ---------- API das Configurações ----------

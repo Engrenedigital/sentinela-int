@@ -57,6 +57,7 @@ type Server struct {
 	State           string     `json:"state"` // último estado notificado: online | offline | ""
 	KnownIPs        []string   `json:"known_ips"`
 	IPsLearned      bool       `json:"ips_learned"`
+	DiskAlerted     bool       `json:"disk_alerted,omitempty"` // já avisou que o disco encheu; volta a avisar depois de esvaziar
 
 	// Chave gerada pelo painel e endurecimento do SSH.
 	KeyPub        string     `json:"key_pub,omitempty"` // linha do authorized_keys

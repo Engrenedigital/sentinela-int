@@ -830,6 +830,7 @@ func (a *App) hUpdate(w http.ResponseWriter, r *http.Request) {
 		if s := d.server(old.ID); s != nil {
 			// preserva o que o agente pode ter atualizado enquanto validávamos
 			upd.Report, upd.KnownIPs, upd.IPsLearned = s.Report, s.KnownIPs, s.IPsLearned
+			upd.DiskAlerted = s.DiskAlerted
 			if upd.AgentTokenHash == s.AgentTokenHash {
 				upd.LastSeen, upd.State = s.LastSeen, s.State
 			}
@@ -1107,7 +1108,12 @@ func (a *App) hReport(w http.ResponseWriter, r *http.Request) {
 			return false // servidor removido enquanto o corpo era lido
 		}
 		found, name = true, s.Name
+		jaAvisou := s.DiskAlerted
+		s.DiskAlerted = discoAvisado(jaAvisou, &rep)
 		for _, x := range reportAlerts(s.Name, s.Report, &rep) {
+			if x[0] == "disk" && jaAvisou {
+				continue // o uso só oscilou em volta do limite
+			}
 			typed = append(typed, x)
 			d.addEvent(Event{ServerID: s.ID, Kind: "alert", Detail: x[1]})
 		}
