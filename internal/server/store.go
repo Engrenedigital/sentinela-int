@@ -50,6 +50,8 @@ type Server struct {
 	AgentTokenHash string         `json:"agent_token_hash,omitempty"`
 	LastSeen       *time.Time     `json:"last_seen,omitempty"`
 	Report         *report.Report `json:"report,omitempty"`
+	WatchBackup    bool           `json:"watch_backup,omitempty"`
+	Backup         *BackupWatch   `json:"backup,omitempty"` // só com WatchBackup
 
 	CreatedAt       time.Time  `json:"created_at"`
 	LastCheck       *Check     `json:"last_check,omitempty"`

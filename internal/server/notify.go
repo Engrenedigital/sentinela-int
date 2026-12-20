@@ -34,6 +34,7 @@ var notifyKinds = []struct {
 	{"ssh_change", "Mudança no SSH feita pelo painel (chave, IP liberado, só chave, porta)", true},
 	{"security", "Proteção desligada no servidor: firewall ou fail2ban parou, SSH voltou a aceitar senha", true},
 	{"disk", "Disco acima de 90%", true},
+	{"backup", "Backup faltando, com falha ou pequeno (só servidores marcados)", true},
 	{"updates", "Atualizações de segurança iniciadas pelo painel", true},
 	{"docker_change", "Ação em containers feita pelo painel (iniciar, parar, escalar, imagens…)", true},
 }

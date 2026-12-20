@@ -126,8 +126,12 @@ pre.secret { background: var(--bg); border: 1px solid var(--line); border-radius
 .qr { background: #fff; padding: 8px; border-radius: 8px; width: 200px; height: 200px; image-rendering: pixelated; display: block; margin: 8px 0 12px; }
 .modal td { overflow-wrap: anywhere; } /* chaves e hashes longos não alargam o modal */
 .modal th { width: 34%; }
-@media (max-width: 600px) { .modal table:not(.upd), .modal table:not(.upd) > tbody, .modal table:not(.upd) tr, .modal table:not(.upd) th, .modal table:not(.upd) td { display: block; width: auto; }
-  .modal table:not(.upd) th { border-bottom: 0; padding-bottom: 0; } .step-head { flex-wrap: wrap; } }
+/* aba Backup: quatro colunas, não a tabela "rótulo: valor" das regras .modal */
+.modal table.bkp th { width: auto; }
+table.bkp td + td { white-space: nowrap; }
+@media (max-width: 600px) { .modal table:not(.upd):not(.bkp), .modal table:not(.upd):not(.bkp) > tbody, .modal table:not(.upd):not(.bkp) tr, .modal table:not(.upd):not(.bkp) th, .modal table:not(.upd):not(.bkp) td { display: block; width: auto; }
+  .modal table:not(.upd):not(.bkp) th { border-bottom: 0; padding-bottom: 0; } .step-head { flex-wrap: wrap; }
+  table.bkp th, table.bkp td { padding: 6px 4px; font-size: 12px; } table.bkp td:last-child { white-space: normal; } }
 .step { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
 .step-head { display: flex; justify-content: space-between; gap: 10px; }
 .step p { margin: 4px 0 8px; font-size: 12.5px; }

@@ -26,6 +26,7 @@ type Report struct {
 	Errors       []string   `json:"errors,omitempty"`
 	Failed       []Failed   `json:"failed"`
 	Net          Net        `json:"net"`
+	Backup       *Backup    `json:"backup,omitempty"` // agente 0.6.0+; nil = agente antigo
 }
 
 type Host struct {

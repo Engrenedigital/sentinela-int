@@ -21,7 +21,7 @@ import (
 	"sentinela/internal/report"
 )
 
-const Version = "0.5.0"
+const Version = "0.6.0"
 
 type Collector struct {
 	LoginsSince time.Time           // envia logins SSH posteriores a este instante
@@ -82,6 +82,7 @@ func (c *Collector) Collect() *report.Report {
 	r.Failed = failedLogins(time.Now().Add(-24 * time.Hour))
 	r.Net = network(r.Ports, c.Peers)
 	r.Sessions = sessions()
+	r.Backup = readBackup(backupStatePath)
 	return r
 }
 

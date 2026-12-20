@@ -262,6 +262,7 @@ function serverForm(s, presetHost) {
     notes: h('input', { type: 'text', value: edit ? s.notes : '' }),
     agent: h('input', { type: 'checkbox', checked: !edit }),
     panelKey: h('input', { type: 'checkbox' }),
+    backup: h('input', { type: 'checkbox', checked: edit && s.watch_backup }),
     trust: h('input', { type: 'checkbox' }),
   };
   let auth = edit ? s.auth_type : 'password';
@@ -293,6 +294,7 @@ function serverForm(s, presetHost) {
       password: auth === 'password' ? f.password.value : '', private_key: auth === 'key' ? f.key.value : '',
       passphrase: auth === 'key' ? f.passphrase.value : '',
       tags: f.tags.value.split(','), notes: f.notes.value,
+      watch_backup: edit ? f.backup.checked : undefined,
       install_agent: f.agent.checked, use_panel_key: auth !== 'panel_key' && f.panelKey.checked, trust_new_host_key: f.trust.checked,
     };
     try {
@@ -321,6 +323,8 @@ function serverForm(s, presetHost) {
     h('label', { class: 'field' }, h('span', null, 'Observações'), f.notes),
     h('label', { class: 'check' }, f.agent, h('span', null, edit ? (s.agent ? 'Reinstalar o agente de monitoramento' : 'Instalar o agente de monitoramento') : 'Instalar o agente de monitoramento',
       h('small', { class: 'muted', style: 'display:block' }, 'Necessário para indicadores de segurança, uso e histórico de logins. Precisa de root ou sudo.'))),
+    edit ? h('label', { class: 'check' }, f.backup, h('span', null, 'Vigiar backup',
+      h('small', { class: 'muted', style: 'display:block' }, 'Avisa quando o backup deste servidor faltar, falhar ou vier pequeno. O servidor precisa gravar o arquivo de estado do backup.'))) : null,
     edit ? h('label', { class: 'check' }, f.trust, h('span', null, 'Confiar na nova identidade (host key) do servidor',
       h('small', { class: 'muted', style: 'display:block' }, 'Marque só se o servidor foi reinstalado ou trocou de máquina.'))) : null,
     edit ? null : h('div', { class: 'note' }, 'Ao salvar, o painel conecta no servidor para validar o acesso. Senhas e chaves ficam cifradas (AES-256).'),
@@ -489,6 +493,7 @@ function detailModal(id, startTab) {
         peopleSection(s), hardenSection(s));
     }],
   };
+  if (s.watch_backup) tabs.backup = ['Backup', () => backupPane(s)];
   const bar = h('div', { class: 'tabs', role: 'tablist' });
   const show = key => {
     bar.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === key));
@@ -497,6 +502,28 @@ function detailModal(id, startTab) {
   Object.entries(tabs).forEach(([k, [label]]) => bar.append(h('button', { 'data-k': k, role: 'tab', onclick: () => show(k) }, label)));
   modal(s.name, h('div', null, bar, pane), { cls: 'wide' });
   show(startTab || 'seg');
+}
+
+// ---------- backup ----------
+const backupStates = { '': ['ok', '✓ em dia'], faltou: ['bad', '✗ faltou'], falhou: ['bad', '✗ falhou'], pequeno: ['bad', '✗ veio pequeno'], sumiu: ['bad', '✗ sumiu da lista'] };
+const sizeText = n => {
+  const [div, unit] = n >= 1073741824 ? [1073741824, ' GB'] : n >= 1048576 ? [1048576, ' MB'] : n >= 1024 ? [1024, ' KB'] : [1, ' B'];
+  return (div > 1 ? (n / div).toFixed(1).replace('.', ',') : n) + unit;
+};
+
+function backupPane(s) {
+  const b = s.backup;
+  if (!b) return h('div', { class: 'note' }, 'Aguardando a primeira conferência do painel (menos de 1 minuto).');
+  const items = b.items || [];
+  return h('div', null,
+    s.status === 'offline' ? h('div', { class: 'note' }, 'Servidor fora do ar: o backup não está sendo avaliado.') : null,
+    b.dead ? h('div', { class: 'error' }, 'Vigia parado: ' + b.why + '. Os itens abaixo são os da última leitura boa.') : null,
+    items.length ? h('table', { class: 'bkp' }, h('thead', null, h('tr', null, h('th', null, 'Item'), h('th', null, 'Último bom'), h('th', null, 'Tamanho'), h('th', null, 'Estado'))),
+      h('tbody', null, items.map(i => {
+        const [cls, text] = backupStates[i.problem || ''] || ['bad', i.problem];
+        return h('tr', null, h('td', { class: 'mono' }, i.name), h('td', null, timeEl(i.last_ok)), h('td', null, sizeText(i.size)), h('td', null, h('span', { class: cls }, text)));
+      })))
+      : h('p', { class: 'muted' }, 'Nenhum item lido até agora.'));
 }
 
 // ---------- endurecimento do SSH (chave, IP do painel, só chave, porta) ----------

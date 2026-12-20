@@ -12,6 +12,7 @@ func (a *App) monitorLoop() {
 	for range time.Tick(30 * time.Second) {
 		tick++
 		a.checkAgents()
+		a.checkBackups()
 		if tick%4 == 0 { // a cada 2 min, testa a porta SSH de quem não tem agente
 			a.checkPorts()
 		}

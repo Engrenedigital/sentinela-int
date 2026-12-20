@@ -55,6 +55,7 @@ type App struct {
 	pendingAt   time.Time // quando o segredo pendente foi gerado
 	newIPMu     sync.Mutex
 	newIPSent   map[string][]time.Time // id do servidor + tipo -> notificações recentes vindas do agente
+	nowFn       func() time.Time       // relógio da vigia de backup; só os testes trocam (nil = time.Now)
 	termRecheck time.Duration          // intervalo da conferência de sessão no terminal (0 = terminalRecheck)
 }
 
@@ -488,6 +489,7 @@ type serverInput struct {
 	InstallAgent    bool     `json:"install_agent"`
 	UsePanelKey     bool     `json:"use_panel_key"`
 	TrustNewHostKey bool     `json:"trust_new_host_key"`
+	WatchBackup     *bool    `json:"watch_backup"`   // ausente = não muda
 	AdminPassword   string   `json:"admin_password"` // senha do painel, quando a edição reusa a credencial guardada em outro destino
 }
 
@@ -544,6 +546,8 @@ type serverView struct {
 	Reachable       *bool          `json:"reachable,omitempty"`
 	LastSeen        *time.Time     `json:"last_seen,omitempty"`
 	Report          *report.Report `json:"report,omitempty"`
+	WatchBackup     bool           `json:"watch_backup"`
+	Backup          *BackupWatch   `json:"backup,omitempty"`
 	Score           *Score         `json:"score,omitempty"`
 	LastCheck       *Check         `json:"last_check,omitempty"`
 	LastPanelAccess *time.Time     `json:"last_panel_access,omitempty"`
@@ -584,6 +588,7 @@ func view(s *Server, lastLogin *Event) serverView {
 		Tags: s.Tags, Notes: s.Notes, Privilege: s.Privilege, HasPassword: s.PasswordEnc != "",
 		HasKey: s.KeyEnc != "", HostKeyFP: s.HostKeyFP, Agent: s.AgentTokenHash != "",
 		Status: agentStatus(s), LastSeen: s.LastSeen, Report: s.Report, LastCheck: s.LastCheck,
+		WatchBackup: s.WatchBackup, Backup: s.Backup,
 		LastPanelAccess: s.LastPanelAccess, LastLogin: lastLogin, CreatedAt: s.CreatedAt,
 		KeyFP: s.KeyFP, KeyPub: s.KeyPub, KeyCreatedAt: s.KeyCreatedAt,
 		PanelIP: s.PanelIP, PanelIPAt: s.PanelIPAt, PanelIPInfo: s.PanelIPInfo,
@@ -738,7 +743,8 @@ func (a *App) hCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := &Server{ID: randHex(8), Name: in.Name, Host: in.Host, Port: in.Port, User: in.User,
-		AuthType: in.AuthType, Tags: in.Tags, Notes: in.Notes, CreatedAt: time.Now().UTC(), KnownIPs: []string{}}
+		AuthType: in.AuthType, Tags: in.Tags, Notes: in.Notes, CreatedAt: time.Now().UTC(), KnownIPs: []string{},
+		WatchBackup: in.WatchBackup != nil && *in.WatchBackup}
 	p := connParams{Host: in.Host, Port: in.Port, User: in.User, AuthType: in.AuthType,
 		Password: in.Password, Key: in.PrivateKey, Passphrase: in.Passphrase}
 	warnings, err := a.connectAndSetup(s, p, in)
@@ -819,6 +825,9 @@ func (a *App) hUpdate(w http.ResponseWriter, r *http.Request) {
 	upd := old
 	upd.Name, upd.Host, upd.Port, upd.User, upd.AuthType = in.Name, in.Host, in.Port, in.User, in.AuthType
 	upd.Tags, upd.Notes = in.Tags, in.Notes
+	if in.WatchBackup != nil {
+		upd.WatchBackup = *in.WatchBackup
+	}
 	var warnings []string
 	if connChanged {
 		if warnings, err = a.connectAndSetup(&upd, p, in); err != nil {
@@ -833,6 +842,7 @@ func (a *App) hUpdate(w http.ResponseWriter, r *http.Request) {
 			if upd.AgentTokenHash == s.AgentTokenHash {
 				upd.LastSeen, upd.State = s.LastSeen, s.State
 			}
+			keepBackup(&upd, s)
 			*s = upd
 		}
 	})
@@ -956,6 +966,7 @@ func (a *App) hAgentInstall(w http.ResponseWriter, r *http.Request) {
 	a.store.UpdateNow(func(d *Data) {
 		if x := d.server(s.ID); x != nil {
 			x.AgentTokenHash, x.LastSeen, x.State, x.Privilege = sha256Hex(token), nil, "", pr.Privilege
+			restartBackupGrace(x)
 			d.addEvent(Event{ServerID: s.ID, Kind: "admin", IP: a.clientIP(r), Detail: "Agente instalado"})
 		}
 	})
@@ -1071,7 +1082,7 @@ func (a *App) hReport(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &rep, 4<<20) {
 		return
 	}
-	now := time.Now().UTC()
+	now := a.clock()
 	// Filtra os logins antes de mexer no store: IP precisa ser IP, nada muito antigo
 	// nem no futuro, campos curtos e no máximo maxReportLogins (os últimos da lista).
 	var logins []report.Login
@@ -1092,10 +1103,14 @@ func (a *App) hReport(w http.ResponseWriter, r *http.Request) {
 		logins = logins[len(logins)-maxReportLogins:]
 	}
 	rep.Logins = nil
+	if rep.Backup != nil {
+		rep.Backup = rep.Backup.Clean()
+	}
 	found := false
 	var name, sid string
 	var newIPs []string // "usuário de IP" de cada IP novo
 	var typed [][2]string
+	var backupMsgs []string
 	a.store.UpdateIf(func(d *Data) bool {
 		var s *Server
 		for _, x := range d.Servers {
@@ -1111,7 +1126,12 @@ func (a *App) hReport(w http.ResponseWriter, r *http.Request) {
 			typed = append(typed, x)
 			d.addEvent(Event{ServerID: s.ID, Kind: "alert", Detail: x[1]})
 		}
+		if s.Backup != nil && (s.LastSeen == nil || now.Sub(*s.LastSeen) >= offlineAfter) {
+			restartBackupGrace(s) // voltou sem o laço ter visto a queda
+		}
 		s.LastSeen, s.Report = &now, &rep
+		backupMsgs, _ = evalBackup(s, now)
+		backupEvents(d, s, backupMsgs)
 
 		seen := map[string]bool{}
 		for _, e := range d.Events {
@@ -1179,6 +1199,7 @@ func (a *App) hReport(w http.ResponseWriter, r *http.Request) {
 			a.notify(x[0], x[1])
 		}
 	}
+	a.notifyBackup(sid, backupMsgs)
 	writeJSON(w, 200, map[string]any{"ok": true, "peers": a.publicPeers()})
 }
 

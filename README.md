@@ -225,7 +225,7 @@ de credenciais. Login vindo de um IP nunca visto naquele servidor gera alerta.
 se `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` estiverem no `.env`. Cada tipo pode ser ligado
 ou desligado: servidor fora do ar/voltou, login SSH de IP novo, IP bloqueado no painel, login
 no painel, credencial exibida, mudança de SSH pelo painel, proteção desligada no servidor
-(firewall, fail2ban, SSH voltando a aceitar senha), disco acima de 90%, ações em containers
+(firewall, fail2ban, SSH voltando a aceitar senha), disco acima de 90%, backup faltando (só nos servidores marcados), ações em containers
 feitas pelo painel e atualizações de segurança iniciadas pelo painel.
 
 ## O que o agente coleta
@@ -244,6 +244,7 @@ feitas pelo painel e atualizações de segurança iniciadas pelo painel.
 | Atualizações pendentes, reinício pendente | `apt-get -s upgrade` ou `dnf check-update` (1x por hora) |
 | CPU, memória, disco, carga, uptime | `/proc` |
 | Logins SSH recusados (24 h, por IP) e IPs banidos agora | `journalctl`/`auth.log`, `fail2ban-client` |
+| Estado do backup, se o arquivo existir | `/var/lib/estado-backup/estado.json` ([formato](docs/aviso-backup.md)) |
 | Redes, vizinhos na rede privada, roteadores e conexões com outros servidores | `ip addr`, `ip neigh`, `ip route`, `ss` |
 
 Conexões pela internet só entram no relatório quando o outro lado é um servidor cadastrado

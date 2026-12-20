@@ -284,7 +284,7 @@ set in `.env`. Each alert type can be enabled or disabled: server
 offline/back online, SSH login from a new IP, IP blocked by the
 dashboard, dashboard login, credential viewed, SSH change made through
 the dashboard, server protection disabled (firewall, fail2ban, or SSH
-accepting passwords again), disk usage above 90%, container actions
+accepting passwords again), disk usage above 90%, missing backups (marked servers only), container actions
 performed through the dashboard, and security updates started through
 the dashboard.
 
@@ -304,6 +304,7 @@ the dashboard.
 | Pending updates and reboot status | `apt-get -s upgrade` or `dnf check-update` (once per hour) |
 | CPU, memory, disk, load, uptime | `/proc` |
 | Rejected SSH logins (24 h, by IP) and currently banned IPs | `journalctl`/`auth.log`, `fail2ban-client` |
+| Backup status, if the file exists | `/var/lib/estado-backup/estado.json` ([format, in Portuguese](docs/aviso-backup.md)) |
 | Networks, private-network neighbors, routers, and connections to other servers | `ip addr`, `ip neigh`, `ip route`, `ss` |
 
 Internet connections are included in reports only when the other
