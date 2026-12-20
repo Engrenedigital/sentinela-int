@@ -74,6 +74,10 @@ type Server struct {
 	// Containers: ações só com DockerManage ligado; protegidos não podem ser parados/removidos.
 	DockerManage    bool     `json:"docker_manage,omitempty"`
 	DockerProtected []string `json:"docker_protected,omitempty"` // nomes ou prefixos terminados em "*"
+
+	// Atualizações: por padrão todo servidor é tratado como produção e aplicar exige o código
+	// do 2FA. Só o dono (senha + 2FA) liga isto, para servidores de teste/CI.
+	UpdatesNoTOTP bool `json:"updates_no_totp,omitempty"`
 }
 
 type Event struct {
@@ -97,7 +101,8 @@ type Data struct {
 	Events      []Event   `json:"events"`
 	NextEventID int64     `json:"next_event_id"`
 	Notify      *Notify   `json:"notify,omitempty"`
-	Canvas      *Canvas   `json:"canvas,omitempty"` // desenho do mapa (posições, serviços, conexões, redes)
+	Canvas      *Canvas   `json:"canvas,omitempty"`   // desenho do mapa (posições, serviços, conexões, redes)
+	APIKeys     []*APIKey `json:"api_keys,omitempty"` // chaves snt_ (só o hash)
 }
 
 const maxEvents = 5000

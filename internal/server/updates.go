@@ -52,7 +52,7 @@ func pkgSensitive(name string) string {
 }
 
 // updatesPreviewScript: atualiza as listas (se tiverem mais de 15 min) e mostra os pacotes de segurança.
-// Saída: M gerenciador, P nome atual nova, D livre em /var e /boot (MB), J job ativo, Q resultado
+// Saída: M gerenciador, P nome atual nova segurança(1/0), D livre em /var e /boot (MB), J job ativo, Q resultado
 // da última execução, W aviso. Só apt: os servidores são Ubuntu/Debian.
 // ponytail: dnf/yum não suportado (sem servidor para testar); somar quando houver um.
 const updatesPreviewScript = `fail() { echo "SENTINELA_ERR:$*"; exit 1; }
@@ -65,7 +65,7 @@ echo "M	apt"
 if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages' -mmin -15 2>/dev/null | head -n 1)" ]; then
   timeout 120 apt-get -qq -o DPkg::Lock::Timeout=60 update >/dev/null 2>&1 || echo "W	não deu para atualizar a lista de pacotes (apt-get update); a prévia usa a lista anterior"
 fi
-LC_ALL=C apt-get -s -o Debug::NoLocking=true upgrade 2>/dev/null | awk '/^Inst / && /-security/ { cur=$3; gsub(/[\[\]]/,"",cur); new=$4; gsub(/[()]/,"",new); if (cur ~ /^\(/) cur=""; n=$2; sub(/:.*/,"",n); print "P\t" n "\t" cur "\t" new }'
+LC_ALL=C apt-get -s -o Debug::NoLocking=true upgrade 2>/dev/null | awk '/^Inst / { cur=$3; gsub(/[\[\]]/,"",cur); new=$4; gsub(/[()]/,"",new); if (cur ~ /^\(/) cur=""; n=$2; sub(/:.*/,"",n); sec=($0 ~ /-security/) ? 1 : 0; print "P\t" n "\t" cur "\t" new "\t" sec }'
 echo SENTINELA_OK
 `
 
@@ -149,6 +149,7 @@ type updPkg struct {
 	Current   string `json:"current"`
 	New       string `json:"new"`
 	Sensitive string `json:"sensitive,omitempty"`
+	Security  bool   `json:"security"`
 }
 
 type updPreview struct {
@@ -162,7 +163,12 @@ type updPreview struct {
 	LastAt   string   `json:"last_at,omitempty"`
 }
 
-func parseUpdatesPreview(out string) updPreview {
+// parseUpdatesPreview: só os pacotes de segurança (o que a tela mostra).
+func parseUpdatesPreview(out string) updPreview { return parseUpdatesPreviewAll(out, false) }
+
+// parseUpdatesPreviewAll: com all=true, também os pacotes que não vêm de -security
+// (Docker, containerd, systemd de -updates, bancos de repositórios externos).
+func parseUpdatesPreviewAll(out string, all bool) updPreview {
 	u := updPreview{Packages: []updPkg{}}
 	seen := map[string]bool{}
 	num := func(s string) *int {
@@ -196,8 +202,12 @@ func parseUpdatesPreview(out string) updPreview {
 			if len(f) < 4 || !rePkg.MatchString(f[1]) || seen[f[1]] {
 				continue
 			}
+			sec := len(f) < 5 || f[4] == "1" // formato antigo (4 campos) só listava -security
+			if !sec && !all {
+				continue
+			}
 			seen[f[1]] = true
-			u.Packages = append(u.Packages, updPkg{Name: f[1], Current: f[2], New: f[3], Sensitive: pkgSensitive(f[1])})
+			u.Packages = append(u.Packages, updPkg{Name: f[1], Current: f[2], New: f[3], Sensitive: pkgSensitive(f[1]), Security: sec})
 		}
 	}
 	return u
@@ -222,35 +232,31 @@ func validPkgs(in []string) ([]string, string) {
 	return list, ""
 }
 
-// hUpdatesSimulate: POST …/updates/simulate {packages} → o que entra de fato (dependências) e o que
-// seria removido (o job recusa remoção). Sem senha: só simula.
-func (a *App) hUpdatesSimulate(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Packages []string `json:"packages"`
+// updErr é a resposta de erro das operações de atualização (comuns à tela e à API).
+type updErr struct {
+	code  int
+	msg   string
+	extra map[string]any
+}
+
+func (e *updErr) write(w http.ResponseWriter) {
+	body := map[string]any{"error": e.msg}
+	for k, v := range e.extra {
+		body[k] = v
 	}
-	if !readJSON(w, r, &in, 1<<16) {
-		return
-	}
-	list, msg := validPkgs(in.Packages)
-	if msg != "" {
-		writeErr(w, 422, msg)
-		return
-	}
-	s, ok := a.getServer(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "Servidor não encontrado.")
-		return
-	}
+	writeJSON(w, e.code, body)
+}
+
+// updSimulate: o que entra de fato (dependências) e o que seria removido (o job recusa remoção).
+func (a *App) updSimulate(s Server, list []string) (map[string]any, *updErr) {
 	c, p, pr, err := a.open(&s)
 	if err != nil {
-		writeErr(w, 422, err.Error())
-		return
+		return nil, &updErr{code: 422, msg: err.Error()}
 	}
 	defer c.Close()
 	out, err := runAsRootT(c, pr, p.Password, upgradeSimScript, []byte(strings.Join(list, "\n")+"\n"), 3*time.Minute)
 	if err != nil {
-		writeErr(w, 422, err.Error())
-		return
+		return nil, &updErr{code: 422, msg: err.Error()}
 	}
 	chosen := map[string]bool{}
 	for _, p := range list {
@@ -269,41 +275,12 @@ func (a *App) hUpdatesSimulate(w http.ResponseWriter, r *http.Request) {
 			removed = append(removed, v)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"extra": extra, "removed": removed})
+	return map[string]any{"extra": extra, "removed": removed}, nil
 }
 
-// hUpdatesPreview: POST /api/servers/{id}/updates/preview (sem senha; só lê). Uma por servidor
-// de cada vez (roda apt-get update como root).
-func (a *App) hUpdatesPreview(w http.ResponseWriter, r *http.Request) {
-	s, ok := a.getServer(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "Servidor não encontrado.")
-		return
-	}
-	unlock, ok := a.lockServer(s.ID)
-	if !ok {
-		writeErr(w, 409, "Já existe uma consulta ou alteração em andamento neste servidor; tente de novo em instantes.")
-		return
-	}
-	defer unlock()
-	c, p, pr, err := a.open(&s)
-	if err != nil {
-		writeErr(w, 422, err.Error())
-		return
-	}
-	defer c.Close()
-	out, err := runAsRootT(c, pr, p.Password, updatesPreviewScript, nil, 5*time.Minute)
-	if err != nil {
-		writeErr(w, 422, err.Error())
-		return
-	}
-	writeJSON(w, 200, parseUpdatesPreview(out))
-}
-
-// hUpdatesApply: POST /api/servers/{id}/updates/apply {password, packages}.
-func (a *App) hUpdatesApply(w http.ResponseWriter, r *http.Request) {
+// hUpdatesSimulate: POST …/updates/simulate {packages}. Sem senha: só simula.
+func (a *App) hUpdatesSimulate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Password string   `json:"password"`
 		Packages []string `json:"packages"`
 	}
 	if !readJSON(w, r, &in, 1<<16) {
@@ -319,54 +296,129 @@ func (a *App) hUpdatesApply(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "Servidor não encontrado.")
 		return
 	}
-	if !a.confirmAdmin(w, r, in.Password) {
+	res, e := a.updSimulate(s, list)
+	if e != nil {
+		e.write(w)
 		return
 	}
-	detail := "Atualizações de segurança iniciadas (" + strconv.Itoa(len(list)) + " pacotes): " + strings.Join(list, " ")
-	if len(detail) > 600 {
-		detail = detail[:600] + "…"
-	}
+	writeJSON(w, 200, res)
+}
+
+// updRunPreview roda a prévia (apt-get update se as listas forem velhas) e guarda a lista
+// completa em memória: a API só aplica pacotes de uma prévia recente (preview_id).
+func (a *App) updRunPreview(s Server, all bool) (updPreview, string, *updErr) {
 	unlock, ok := a.lockServer(s.ID)
 	if !ok {
-		writeErr(w, 409, "Já existe uma alteração em andamento neste servidor.")
-		return
+		return updPreview{}, "", &updErr{code: 409, msg: "Já existe uma consulta ou alteração em andamento neste servidor; tente de novo em instantes."}
 	}
 	defer unlock()
 	c, p, pr, err := a.open(&s)
 	if err != nil {
-		writeErr(w, 422, err.Error())
-		return
+		return updPreview{}, "", &updErr{code: 422, msg: err.Error()}
 	}
 	defer c.Close()
-	if _, err := runAsRoot(c, pr, p.Password, upgradeStartScript, []byte(strings.Join(list, "\n")+"\n")); err != nil {
-		writeErr(w, 422, err.Error())
-		return
+	out, err := runAsRootT(c, pr, p.Password, updatesPreviewScript, nil, 5*time.Minute)
+	if err != nil {
+		return updPreview{}, "", &updErr{code: 422, msg: err.Error()}
 	}
-	a.store.Update(func(d *Data) {
-		d.addEvent(Event{ServerID: s.ID, Kind: "admin", IP: a.clientIP(r), Detail: detail})
-	})
-	a.notify("updates", "🔄 "+s.Name+": "+detail)
-	writeJSON(w, 200, map[string]any{"ok": true, "count": len(list)})
+	u := parseUpdatesPreviewAll(out, all)
+	id := a.rememberPreview(s.ID, u, all)
+	return u, id, nil
 }
 
-// hUpdatesStatus: GET /api/servers/{id}/updates/status → estado, código, reinício e log.
-func (a *App) hUpdatesStatus(w http.ResponseWriter, r *http.Request) {
+// hUpdatesPreview: POST /api/servers/{id}/updates/preview[?all=1] (sem senha; só lê).
+func (a *App) hUpdatesPreview(w http.ResponseWriter, r *http.Request) {
 	s, ok := a.getServer(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "Servidor não encontrado.")
 		return
 	}
+	u, id, e := a.updRunPreview(s, r.URL.Query().Get("all") == "1")
+	if e != nil {
+		e.write(w)
+		return
+	}
+	writeJSON(w, 200, struct {
+		updPreview
+		PreviewID string `json:"preview_id"`
+	}{u, id})
+}
+
+// updStart inicia o job no servidor (depois de todas as travas: senha/chave, 2FA, prévia).
+func (a *App) updStart(s Server, list []string, who, ip string) *updErr {
+	unlock, ok := a.lockServer(s.ID)
+	if !ok {
+		return &updErr{code: 409, msg: "Já existe uma alteração em andamento neste servidor."}
+	}
+	defer unlock()
 	c, p, pr, err := a.open(&s)
 	if err != nil {
-		writeErr(w, 422, err.Error())
+		return &updErr{code: 422, msg: err.Error()}
+	}
+	defer c.Close()
+	if _, err := runAsRoot(c, pr, p.Password, upgradeStartScript, []byte(strings.Join(list, "\n")+"\n")); err != nil {
+		return &updErr{code: 422, msg: err.Error()}
+	}
+	detail := "Atualizações iniciadas por " + who + " (" + strconv.Itoa(len(list)) + " pacotes): " + strings.Join(list, " ")
+	if len(detail) > 600 {
+		detail = detail[:600] + "…"
+	}
+	a.store.Update(func(d *Data) {
+		d.addEvent(Event{ServerID: s.ID, Kind: "admin", IP: ip, Detail: detail})
+	})
+	a.notify("updates", "🔄 "+s.Name+": "+detail)
+	return nil
+}
+
+// hUpdatesApply: POST /api/servers/{id}/updates/apply {password, packages, totp}.
+// Servidor de produção (padrão) exige também o código do 2FA.
+func (a *App) hUpdatesApply(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Password string   `json:"password"`
+		Packages []string `json:"packages"`
+		TOTP     string   `json:"totp"`
+	}
+	if !readJSON(w, r, &in, 1<<16) {
 		return
+	}
+	list, msg := validPkgs(in.Packages)
+	if msg != "" {
+		writeErr(w, 422, msg)
+		return
+	}
+	s, ok := a.getServer(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "Servidor não encontrado.")
+		return
+	}
+	if !a.confirmAdmin(w, r, in.Password) || !a.confirmUpdateTOTP(w, r, s, in.TOTP) {
+		return
+	}
+	ip := a.clientIP(r)
+	e := a.updStart(s, list, "painel", ip)
+	a.auditWrite(AuditEntry{Action: "aplicar", Actor: "painel", IP: ip, Server: s.ID, Packages: list, Result: errResult(e)})
+	if e != nil {
+		e.write(w)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "count": len(list)})
+}
+
+// updReadStatus: estado, código, reinício, serviços a reiniciar e o fim do log.
+func (a *App) updReadStatus(s Server) (map[string]any, *updErr) {
+	c, p, pr, err := a.open(&s)
+	if err != nil {
+		return nil, &updErr{code: 422, msg: err.Error()}
 	}
 	defer c.Close()
 	out, err := runAsRoot(c, pr, p.Password, upgradeStatusScript, nil)
 	if err != nil {
-		writeErr(w, 422, err.Error())
-		return
+		return nil, &updErr{code: 422, msg: err.Error()}
 	}
+	return parseUpdatesStatus(out), nil
+}
+
+func parseUpdatesStatus(out string) map[string]any {
 	st := map[string]any{"active": "", "rc": nil, "reboot": false, "log": "", "services": []string{}}
 	head, log, _ := strings.Cut(out, "\nL\n")
 	if strings.HasPrefix(out, "L\n") {
@@ -393,7 +445,21 @@ func (a *App) hUpdatesStatus(w http.ResponseWriter, r *http.Request) {
 			st["services"] = svc
 		}
 	}
-	log = strings.TrimSpace(strings.Replace(log, "SENTINELA_OK", "", 1))
-	st["log"] = log
+	st["log"] = strings.TrimSpace(strings.Replace(log, "SENTINELA_OK", "", 1))
+	return st
+}
+
+// hUpdatesStatus: GET /api/servers/{id}/updates/status → estado, código, reinício e log.
+func (a *App) hUpdatesStatus(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.getServer(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "Servidor não encontrado.")
+		return
+	}
+	st, e := a.updReadStatus(s)
+	if e != nil {
+		e.write(w)
+		return
+	}
 	writeJSON(w, 200, st)
 }

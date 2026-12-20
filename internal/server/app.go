@@ -56,6 +56,9 @@ type App struct {
 	newIPMu     sync.Mutex
 	newIPSent   map[string][]time.Time // id do servidor + tipo -> notificações recentes vindas do agente
 	termRecheck time.Duration          // intervalo da conferência de sessão no terminal (0 = terminalRecheck)
+	previews    sync.Map               // id do servidor -> cachedPreview (a API só aplica pacotes de uma prévia recente)
+	auditMu     sync.Mutex
+	auditPrev   string // hash da última linha do audit.jsonl ("" = ainda não lido)
 }
 
 func randRead(b []byte) (int, error) { return rand.Read(b) }
@@ -155,6 +158,17 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/notify", a.authed(a.hNotifySave))
 	mux.HandleFunc("POST /api/notify/test", a.authed(a.hNotifyTest))
 	mux.HandleFunc("POST /api/agent/report", a.hReport)
+	// Chaves de API (snt_) e auditoria: gerência pela tela; uso só nas rotas /api/v1.
+	mux.HandleFunc("GET /api/apikeys", a.authed(a.hAPIKeys))
+	mux.HandleFunc("POST /api/apikeys", a.authed(a.hAPIKeyCreate))
+	mux.HandleFunc("POST /api/apikeys/{kid}/revoke", a.authed(a.hAPIKeyRevoke))
+	mux.HandleFunc("PUT /api/servers/{id}/updates-policy", a.authed(a.hUpdatesPolicy))
+	mux.HandleFunc("GET /api/audit", a.authed(a.hAuditList))
+	mux.HandleFunc("GET /api/v1/updates", a.keyAuthed(scopeRead, a.hV1List))
+	mux.HandleFunc("POST /api/v1/servers/{id}/updates/preview", a.keyAuthed(scopeRead, a.hV1Preview))
+	mux.HandleFunc("POST /api/v1/servers/{id}/updates/apply", a.keyAuthed(scopeApply, a.hV1Apply))
+	mux.HandleFunc("GET /api/v1/servers/{id}/updates/status", a.keyAuthed(scopeRead, a.hV1Status))
+	mux.HandleFunc("GET /api/v1/audit", a.keyAuthed(scopeRead, a.hV1Audit))
 	mux.HandleFunc("GET /ws/terminal", a.hTerminal)
 
 	static, _ := fs.Sub(web.Files, "static")
@@ -562,6 +576,7 @@ type serverView struct {
 	People          []Person       `json:"people"`
 	DockerManage    bool           `json:"docker_manage"`
 	DockerProtected []string       `json:"docker_protected"`
+	UpdatesNoTOTP   bool           `json:"updates_no_totp"`
 }
 
 const offlineAfter = 3 * time.Minute
@@ -589,7 +604,7 @@ func view(s *Server, lastLogin *Event) serverView {
 		PanelIP: s.PanelIP, PanelIPAt: s.PanelIPAt, PanelIPInfo: s.PanelIPInfo,
 		KeysOnlyAt: s.KeysOnlyAt, KeysOnlyAll: s.KeysOnlyAll,
 		RestrictedAt: s.RestrictedAt, RestrictedIPs: s.RestrictedIPs, People: s.People,
-		DockerManage: s.DockerManage, DockerProtected: s.DockerProtected,
+		DockerManage: s.DockerManage, DockerProtected: s.DockerProtected, UpdatesNoTOTP: s.UpdatesNoTOTP,
 	}
 	if v.DockerProtected == nil {
 		v.DockerProtected = []string{}

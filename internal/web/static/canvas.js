@@ -942,8 +942,14 @@ function updatesModal(s) {
         (sim.extra.length ? ' Por dependência também entram: ' + sim.extra.map(x => x.name).join(', ') + '.' : '') +
         (sens.length ? ' Atenção: ' + [...new Set(sens)].join(', ') + ' podem reiniciar serviços.' : '') + ' Confirme a senha do painel.');
       if (pw == null) { done(); apply.focus(); return; }
+      // servidor de produção (padrão): o painel exige também o código do 2FA
+      let totp = '';
+      if (!s.updates_no_totp) {
+        totp = await askCode('Servidor de produção', 'Digite o código de 6 dígitos do app autenticador (2FA).');
+        if (totp == null) { done(); apply.focus(); return; }
+      }
       apply.textContent = 'Iniciando…';
-      try { await api('POST', base + 'apply', { password: pw, packages: pk }); follow(); }
+      try { await api('POST', base + 'apply', { password: pw, packages: pk, totp }); follow(); }
       catch (e) { fill(err, h('div', { class: 'error' }, e.message)); done(); apply.focus(); }
     } }, 'Aplicar');
     fill(box,

@@ -121,6 +121,18 @@ function askPassword(title, text) {
   });
 }
 
+function askCode(title, text) {
+  return new Promise(resolve => {
+    const inp = h('input', { type: 'text', inputmode: 'numeric', maxlength: 6, autocomplete: 'one-time-code', style: 'width:140px' });
+    let done = false;
+    const finish = v => { if (!done) { done = true; resolve(v); close(); } };
+    const form = h('form', { onsubmit: e => { e.preventDefault(); finish(inp.value.trim()); } },
+      h('p', { class: 'muted' }, text), h('label', { class: 'field' }, h('span', null, 'Código do 2FA'), inp),
+      h('button', { class: 'btn primary' }, 'Confirmar'));
+    const close = modal(title, form, { onClose: () => { if (!done) { done = true; resolve(null); } } });
+  });
+}
+
 function copyBtn(text) {
   return h('button', { class: 'btn small', type: 'button', onclick: async e => {
     try { await navigator.clipboard.writeText(text); e.target.textContent = 'Copiado'; }
@@ -864,6 +876,98 @@ function notifyBox() {
   return box;
 }
 
+// Segredo mostrado uma única vez: só fecha quando a pessoa manda (nem Esc, nem redesenho da tela por baixo).
+function secretModal(name, secret) {
+  const pre = h('pre', { class: 'secret' }, secret);
+  const copy = copyBtn(secret);
+  copy.className = 'btn primary';
+  const close = modal('Chave criada: ' + name, h('div', null,
+    h('p', { class: 'warn' }, 'Copie agora. Este segredo só aparece uma vez: depois de fechar, não há como ver de novo.'),
+    pre, h('div', { style: 'display:flex;gap:8px;margin-top:12px' }, copy,
+      h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Já guardei, fechar'))), { noEscape: true });
+}
+
+// Chaves de API (snt_) para agentes: só atualizações de pacotes, por servidor, IP e validade.
+function apiKeysBox() {
+  const box = h('div', null, 'Carregando…');
+  const load = async () => {
+    let keys, servers, aud;
+    try { [keys, servers, aud] = await Promise.all([api('GET', '/api/apikeys'), api('GET', '/api/servers'), api('GET', '/api/audit')]); }
+    catch (e) { fill(box, h('div', { class: 'error' }, e.message)); return; }
+    const sname = id => (servers.find(x => x.id === id) || { name: id }).name;
+    const dt = v => v ? new Date(v).toLocaleString('pt-BR') : '—';
+    const rows = keys.map(k => h('tr', null,
+      h('td', null, k.name, h('div', { class: 'muted mono' }, 'snt_…' + k.hint)),
+      h('td', null, k.scopes.join(', ')),
+      h('td', null, k.servers.map(sname).join(', ')),
+      h('td', { class: 'mono' }, k.ips.join(' ')),
+      h('td', null, k.expires_at ? dt(k.expires_at) : 'sem prazo'),
+      h('td', null, dt(k.last_used_at), k.last_ip ? h('div', { class: 'muted mono' }, k.last_ip) : null),
+      h('td', null, k.active ? h('button', { class: 'btn small danger', onclick: async () => {
+        try { await api('POST', '/api/apikeys/' + k.id + '/revoke', {}); toast('Chave revogada.'); load(); } catch (e) { toast(e.message, true); }
+      } }, 'Revogar') : h('span', { class: 'muted' }, k.revoked_at ? 'revogada' : 'vencida'))));
+    const name = h('input', { type: 'text', maxlength: 60, placeholder: 'ex.: agente de atualizações' });
+    const ips = h('input', { type: 'text', placeholder: 'IPs ou faixas, separados por espaço' });
+    const days = h('input', { type: 'number', min: 1, max: 30, value: 7, style: 'width:80px' });
+    const noExp = h('input', { type: 'checkbox' });
+    noExp.onchange = () => { days.disabled = noExp.checked; };
+    const apply = h('input', { type: 'checkbox' });
+    const pick = servers.map(x => [x.id, h('input', { type: 'checkbox' }), x.name]);
+    const out = h('div');
+    const prod = servers.map(x => {
+      const c = h('input', { type: 'checkbox', checked: !x.updates_no_totp });
+      c.onchange = async () => {
+        const body = { no_totp: !c.checked };
+        if (!c.checked) {
+          const pw = await askPassword('Tirar a exigência do 2FA em ' + x.name, 'Use só para servidor de teste/CI: chaves com escopo de aplicar poderão atualizar sem o código. Confirme a senha.');
+          if (pw == null) { c.checked = true; return; }
+          const code = await askCode('Tirar a exigência do 2FA', 'Código de 6 dígitos do app autenticador.');
+          if (code == null) { c.checked = true; return; }
+          Object.assign(body, { password: pw, totp: code });
+        }
+        try { await api('PUT', '/api/servers/' + x.id + '/updates-policy', body); x.updates_no_totp = !c.checked; toast('Salvo.'); }
+        catch (e) { c.checked = !c.checked; toast(e.message, true); }
+      };
+      return h('label', { class: 'check' }, c, h('span', null, x.name + ' — produção: aplicar exige o 2FA'));
+    });
+    const create = h('form', { onsubmit: async e => {
+      e.preventDefault();
+      const pw = await askPassword('Criar chave de API', 'Confirme a senha do painel.');
+      if (pw == null) return;
+      const code = await askCode('Criar chave de API', 'Código de 6 dígitos do app autenticador.');
+      if (code == null) return;
+      fill(out);
+      try {
+        const r = await api('POST', '/api/apikeys', { name: name.value, ips: ips.value.split(/[\s,]+/), days: +days.value, no_expiry: noExp.checked,
+          scopes: apply.checked ? ['updates:read', 'updates:apply'] : ['updates:read'],
+          servers: pick.filter(([, c]) => c.checked).map(([id]) => id), password: pw, totp: code });
+        // Quadro próprio, por cima de tudo: load() redesenha esta seção e levaria o segredo junto.
+        secretModal(name.value.trim(), r.secret);
+        load();
+      } catch (ex) { fill(out, h('div', { class: 'error', role: 'alert' }, 'A chave não foi criada: ' + ex.message)); toast(ex.message, true); }
+    } },
+      h('div', { class: 'row' }, h('label', { class: 'field', style: 'flex:2' }, h('span', null, 'Nome'), name),
+        h('label', { class: 'field' }, h('span', null, 'Validade (dias, máx. 30)'), days)),
+      h('label', { class: 'check' }, noExp, h('span', null, 'Sem prazo (vale até você revogar)')),
+      h('label', { class: 'field' }, h('span', null, 'IPs de onde a chave pode ser usada'), ips),
+      h('span', { class: 'muted', style: 'display:block;font-size:12.5px' }, 'Servidores:'),
+      pick.map(([, c, n]) => h('label', { class: 'check' }, c, h('span', null, n))),
+      h('label', { class: 'check' }, apply, h('span', null, 'Pode aplicar atualizações (senão só vê pendências e resultado)')),
+      h('button', { class: 'btn primary' }, 'Criar chave'));
+    const audRows = aud.entries.slice(-15).reverse().map(x => h('tr', null, h('td', null, dt(x.t)), h('td', null, x.acao), h('td', { class: 'mono' }, x.quem),
+      h('td', null, x.servidor ? sname(x.servidor) : ''), h('td', null, x.resultado + (x.motivo ? ' — ' + x.motivo : ''))));
+    fill(box,
+      h('p', { class: 'muted' }, 'Revogar corta a chave na hora. Para agentes (API /api/v1 e MCP). A chave só vale para ver e aplicar atualizações de pacotes nos servidores escolhidos, dos IPs informados, até vencer. Reiniciar o servidor não existe na API.'),
+      keys.length ? h('table', null, h('thead', null, h('tr', null, ['Nome', 'Escopos', 'Servidores', 'IPs', 'Vence', 'Último uso', ''].map(t => h('th', null, t)))), h('tbody', null, rows)) : h('p', { class: 'muted' }, 'Nenhuma chave.'),
+      create, out,
+      h('h4', null, 'Servidores de produção'), prod.length ? prod : h('p', { class: 'muted' }, 'Nenhum servidor.'),
+      h('h4', null, 'Auditoria da API ', aud.chain_ok ? h('span', { class: 'ok' }, '✓ íntegra') : h('span', { class: 'bad' }, '✗ cadeia quebrada: o arquivo foi alterado')),
+      audRows.length ? h('table', null, h('tbody', null, audRows)) : h('p', { class: 'muted' }, 'Sem registros.'));
+  };
+  load();
+  return box;
+}
+
 async function settingsModal() {
   const box = h('div', null, 'Carregando…');
   modal('Configurações', box, { cls: 'wide' });
@@ -924,6 +1028,7 @@ async function settingsModal() {
       h('tr', null, h('th', null, 'Agente disponível para'), h('td', null, (st.agent_archs || []).join(', ') || h('span', { class: 'bad' }, 'nenhum binário encontrado'))),
       h('tr', null, h('th', null, 'Alertas por Telegram'), h('td', null, st.telegram ? h('span', { class: 'ok' }, '✓ configurado') : 'não configurado (TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID)')))),
     h('h4', null, 'Avisos por WhatsApp (papi-go)'), notifyBox(),
+    h('h4', null, 'Chaves de API (agentes)'), apiKeysBox(),
     h('h4', null, 'Trocar a senha do painel'),
     h('form', { class: 'row', style: 'align-items:end', onsubmit: async e => {
       e.preventDefault();
