@@ -350,7 +350,27 @@ function zoomBy(f, cx, cy) {
 // Arrastar o fundo move a vista; um clique sem arrastar no fundo fecha o painel lateral.
 // Os nós tratam o próprio pointerdown (makeDraggable), por isso o fundo os ignora.
 function enablePanZoom(svg) {
-  svg.addEventListener('wheel', e => { e.preventDefault(); const r = svg.getBoundingClientRect(); zoomBy(e.deltaY > 0 ? 1.12 : 1 / 1.12, e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+  // Padrão de quadro (Miro, Figma): dois dedos / roda do mouse rolam a vista (Shift na roda = para o lado);
+  // pinça no trackpad (chega como wheel com ctrlKey) ou Ctrl/Cmd + roda dão zoom no ponto do cursor.
+  svg.addEventListener('wheel', e => {
+    e.preventDefault();
+    const r = svg.getBoundingClientRect(), u = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? r.height : 1;
+    let dx = e.deltaX * u, dy = e.deltaY * u;
+    if (e.ctrlKey || e.metaKey) {
+      const f = Math.exp(Math.max(-0.5, Math.min(0.5, dy * 0.01)));
+      zoomBy(f, e.clientX - r.left, e.clientY - r.top); return;
+    }
+    if (e.shiftKey && !dx) { dx = dy; dy = 0; }
+    map.view.x -= dx; map.view.y -= dy; applyView();
+  }, { passive: false });
+  // Safari manda a pinça como gesture* (escala acumulada), não como wheel com ctrlKey.
+  let gesto = null;
+  svg.addEventListener('gesturestart', e => { e.preventDefault(); gesto = 1; }, { passive: false });
+  svg.addEventListener('gesturechange', e => {
+    e.preventDefault(); if (!gesto || !e.scale) return;
+    const r = svg.getBoundingClientRect(); zoomBy(gesto / e.scale, e.clientX - r.left, e.clientY - r.top); gesto = e.scale;
+  }, { passive: false });
+  svg.addEventListener('gestureend', e => { e.preventDefault(); gesto = null; }, { passive: false });
   let pan = null;
   svg.addEventListener('pointerdown', e => {
     if (e.target.closest('.mnode, .link, .cnode, .ctr-badge')) return;
