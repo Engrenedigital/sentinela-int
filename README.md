@@ -37,7 +37,12 @@ docker compose logs sentinela | grep "código de configuração"
 ```
 
 Abra `https://SEU_DOMINIO`, informe o código que apareceu no log e crie a senha.
-Depois ative a verificação em duas etapas em **Configurações**.
+Depois ative a verificação em duas etapas em **Configurações**: sem ela não dá para cadastrar
+o primeiro servidor.
+
+**Política do 2FA:** ele é exigido só para **cadastrar** um servidor. Dá para desligá-lo depois
+(o painel pede a senha): os servidores já cadastrados continuam funcionando e editáveis, mas
+novos cadastros ficam bloqueados até ligá-lo de novo.
 
 A `SENTINELA_MASTER_KEY` é **obrigatória**: 32 bytes em base64 (`openssl rand -base64 32`).
 Sem ela o painel não sobe, e ele não cria mais uma chave sozinho na pasta de dados (chave e
@@ -117,7 +122,8 @@ Para abrir o backup num servidor novo, o `.env` precisa ter a **mesma** `SENTINE
 
 ## Uso
 
-**Novo servidor** — informe IP, porta, usuário e senha ou chave privada. Ao salvar, o painel:
+**Novo servidor** (exige o 2FA ligado) — informe IP, porta, usuário e senha ou chave privada.
+Ao salvar, o painel:
 
 1. conecta e autentica (se falhar, nada é salvo e o motivo aparece na tela);
 2. fixa a identidade (host key) do servidor; se ela mudar depois, a conexão é recusada;

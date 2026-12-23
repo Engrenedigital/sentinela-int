@@ -41,7 +41,13 @@ docker compose logs sentinela | grep "código de configuração"
 ```
 
 Open `https://YOUR_DOMAIN`, enter the code shown in the logs, and create
-your password. Then enable two-factor authentication in **Settings**.
+your password. Then enable two-factor authentication in **Settings**: you
+cannot register the first server without it.
+
+**2FA policy:** it is required only to **register** a server. You can turn
+it off later (the dashboard asks for your password): servers already
+registered keep working and can still be edited, but new registrations are
+blocked until you turn it on again.
 
 `SENTINELA_MASTER_KEY` is **required**: 32 bytes in base64
 (`openssl rand -base64 32`). The dashboard will not start without it, and
@@ -133,8 +139,8 @@ To open the backup on a new server, `.env` must contain the **same**
 
 ## Usage
 
-**New server** — enter the IP, port, username, and password or private
-key. When saved, the dashboard:
+**New server** (requires 2FA to be on) — enter the IP, port, username, and
+password or private key. When saved, the dashboard:
 
 1.  connects and authenticates (if it fails, nothing is saved and the
     reason is shown);
