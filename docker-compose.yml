@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     environment:
       SENTINELA_PUBLIC_URL: https://${DOMAIN}
-      SENTINELA_MASTER_KEY: ${SENTINELA_MASTER_KEY:?defina no .env (openssl rand -base64 32)}
+      SENTINELA_MASTER_KEY: ${SENTINELA_MASTER_KEY:-} # obrigatória (openssl rand -base64 32)
       SENTINELA_TRUST_PROXY: "1" # está atrás do Caddy
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}

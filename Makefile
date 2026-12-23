@@ -20,8 +20,13 @@ build: deps vendor
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/agents/sentinela-agent-linux-amd64 ./cmd/agent
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/agents/sentinela-agent-linux-arm64 ./cmd/agent
 
-# Exporte SENTINELA_MASTER_KEY antes (openssl rand -base64 32).
+# Desenvolvimento local. Usa SENTINELA_MASTER_KEY se definida; senão o master.key antigo da
+# pasta de dados; senão gera uma vez .dev-master.key (fora da pasta de dados, ignorado pelo git).
 run: build
+	@if [ -z "$$SENTINELA_MASTER_KEY" ] && [ ! -f "$${SENTINELA_DATA:-./data}/master.key" ]; then \
+	  [ -s .dev-master.key ] || (umask 077; openssl rand -base64 32 > .dev-master.key) || exit 1; \
+	  export SENTINELA_MASTER_KEY="$$(cat .dev-master.key)"; \
+	fi; \
 	SENTINELA_AGENT_DIR=bin/agents SENTINELA_PUBLIC_URL=http://localhost:8080 bin/sentinela
 
 test:

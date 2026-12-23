@@ -39,8 +39,16 @@ docker compose logs sentinela | grep "código de configuração"
 Abra `https://SEU_DOMINIO`, informe o código que apareceu no log e crie a senha.
 Depois ative a verificação em duas etapas em **Configurações**.
 
-Guarde uma cópia da `SENTINELA_MASTER_KEY` fora do servidor. Sem ela, as senhas e
-chaves salvas não podem mais ser abertas.
+A `SENTINELA_MASTER_KEY` é **obrigatória**: 32 bytes em base64 (`openssl rand -base64 32`).
+Sem ela o painel não sobe, e ele não cria mais uma chave sozinho na pasta de dados (chave e
+credenciais cifradas iriam juntas num backup). Guarde uma cópia fora do servidor. Sem ela, as
+senhas e chaves salvas não podem mais ser abertas.
+
+**Instalação antiga com `master.key`:** se a variável não está definida e o arquivo
+`/data/master.key` já existe, o painel continua usando o arquivo e avisa no log. Para migrar,
+copie o conteúdo do arquivo (já está em base64) para `SENTINELA_MASTER_KEY` no `.env`, suba o
+painel, confira que as credenciais abrem e só então apague o arquivo. Não gere uma chave nova:
+ela não abre o que já está salvo.
 
 ### Instalação com Docker Swarm e Traefik
 
@@ -326,6 +334,11 @@ make run           # compila painel e agentes e sobe em http://localhost:8080
 go test ./...      # testes (rodam sem servidor real: os scripts são testados com saídas gravadas)
 go vet ./...
 ```
+
+No `make run` a chave mestra é resolvida assim: a `SENTINELA_MASTER_KEY` do ambiente; senão o
+`master.key` que já esteja na pasta de dados; senão uma chave de desenvolvimento gerada uma vez
+em `.dev-master.key` (fora do git). Se apagar esse arquivo, os dados locais deixam de abrir.
+Fora do `make run`, defina a variável.
 
 O `Dockerfile` faz o mesmo em duas etapas e também confere os hashes dos arquivos do CDN.
 

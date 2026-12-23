@@ -43,8 +43,19 @@ docker compose logs sentinela | grep "código de configuração"
 Open `https://YOUR_DOMAIN`, enter the code shown in the logs, and create
 your password. Then enable two-factor authentication in **Settings**.
 
-Keep a copy of `SENTINELA_MASTER_KEY` somewhere outside the server.
-Without it, saved passwords and keys can no longer be decrypted.
+`SENTINELA_MASTER_KEY` is **required**: 32 bytes in base64
+(`openssl rand -base64 32`). The dashboard will not start without it, and
+it no longer creates a key on its own inside the data directory (the key
+and the encrypted credentials would end up in the same backup). Keep a
+copy somewhere outside the server. Without it, saved passwords and keys
+can no longer be decrypted.
+
+**Older installs with `master.key`:** if the variable is not set and
+`/data/master.key` already exists, the dashboard keeps using that file and
+logs a warning. To migrate, copy the file contents (already base64) into
+`SENTINELA_MASTER_KEY` in `.env`, start the dashboard, check that the
+credentials open, and only then delete the file. Do not generate a new
+key: it cannot open what is already stored.
 
 ### Installation with Docker Swarm and Traefik
 
@@ -406,6 +417,12 @@ make run           # builds the dashboard and agents and starts http://localhost
 go test ./...      # tests run without a real server; scripts are tested against recorded outputs
 go vet ./...
 ```
+
+`make run` resolves the master key like this: `SENTINELA_MASTER_KEY` from
+the environment; otherwise the `master.key` already in the data
+directory; otherwise a development key generated once in
+`.dev-master.key` (ignored by git). Delete that file and the local data
+can no longer be opened. Outside `make run`, set the variable.
 
 The `Dockerfile` performs the same process in two stages and also
 verifies the CDN file hashes.

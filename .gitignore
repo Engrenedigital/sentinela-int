@@ -5,3 +5,4 @@ internal/web/static/vendor/*.js
 internal/web/static/vendor/*.css
 
 
+.dev-master.key
