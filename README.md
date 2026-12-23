@@ -257,6 +257,11 @@ feitas pelo painel e atualizações de segurança iniciadas pelo painel.
 Conexões pela internet só entram no relatório quando o outro lado é um servidor cadastrado
 (o painel envia a lista de IPs ao agente); visitantes dos seus sites nunca aparecem.
 
+**HTTPS obrigatório**: o agente só envia para `https://` (o token iria em texto puro), com
+exceção de `localhost`/loopback em desenvolvimento. Com `SENTINELA_PUBLIC_URL` em `http://`, o
+painel se recusa a instalar ou reinstalar o agente e diz o motivo. Antes de atualizar agentes
+antigos que enviam por `http://`, ponha o painel em HTTPS e reinstale cada um.
+
 **Instalar, reinstalar e remover**: o agente é instalado pelo cadastro (opção marcada) ou
 depois, em **Detalhes → Conexão e credenciais → Agente → Instalar agente / Reinstalar**;
 reinstalar também atualiza para a versão do painel. Ao **excluir o servidor**, deixe marcado

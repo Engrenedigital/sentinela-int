@@ -321,6 +321,12 @@ Internet connections are included in reports only when the other
 endpoint is a registered server (the dashboard sends the list of IPs to
 the agent); visitors to your websites are never shown.
 
+**HTTPS required**: the agent only sends to `https://` (the token would
+travel in clear text), except for `localhost`/loopback during development.
+With an `http://` `SENTINELA_PUBLIC_URL`, the dashboard refuses to install
+or reinstall the agent and says why. Before updating older agents that
+report over `http://`, move the dashboard to HTTPS and reinstall each one.
+
 **Install, reinstall, and remove**: the agent is installed during server
 registration (if selected), or later under **Details → Connection and
 credentials → Agent → Install agent / Reinstall**. Reinstalling also

@@ -1,16 +1,20 @@
 package main
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
 
-func TestCheckURL(t *testing.T) {
-	for _, ok := range []string{"https://painel.exemplo.com", "http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"} {
-		if err := checkURL(ok); err != nil {
-			t.Errorf("%s: %v", ok, err)
-		}
+func TestCheckRedirect(t *testing.T) {
+	https := httptest.NewRequest("GET", "https://painel.exemplo.com/x", nil)
+	if err := checkRedirect(https, make([]*http.Request, 9)); err != nil {
+		t.Fatalf("9 saltos: %v", err)
 	}
-	for _, ruim := range []string{"http://painel.exemplo.com", "http://10.0.0.5", "http://localhost.exemplo.com", "painel.exemplo.com", "ftp://x", ""} {
-		if checkURL(ruim) == nil {
-			t.Errorf("%q deveria ser recusado", ruim)
-		}
+	if checkRedirect(https, make([]*http.Request, 10)) == nil {
+		t.Fatal("o 11º pedido deveria ser recusado")
+	}
+	if checkRedirect(httptest.NewRequest("GET", "http://painel.exemplo.com/x", nil), make([]*http.Request, 1)) == nil {
+		t.Fatal("redirecionamento para http:// deveria ser recusado")
 	}
 }

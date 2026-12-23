@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"sentinela/internal/report"
 	"sentinela/internal/server"
 )
 
@@ -43,8 +44,8 @@ func main() {
 	}
 	if cfg.PublicURL == "" {
 		log.Print("AVISO: SENTINELA_PUBLIC_URL não definida; não será possível instalar agentes.")
-	} else if strings.HasPrefix(cfg.PublicURL, "http://") {
-		log.Print("AVISO: SENTINELA_PUBLIC_URL usa http://; os agentes enviarão dados sem criptografia. Use HTTPS.")
+	} else if err := report.CheckPanelURL(cfg.PublicURL); err != nil {
+		log.Print("AVISO: SENTINELA_PUBLIC_URL precisa ser https://; o painel não vai instalar agentes e os agentes novos recusam esse endereço.")
 	}
 
 	// ReadTimeout limita a leitura do pedido inteiro (cabeçalho + corpo): cliente lento não

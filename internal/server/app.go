@@ -950,6 +950,10 @@ func (a *App) hAgentInstall(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "Servidor não encontrado.")
 		return
 	}
+	if err := a.checkAgentURL(); err != nil { // nem conecta
+		writeErr(w, 422, err.Error())
+		return
+	}
 	p, err := a.params(&s)
 	if err != nil {
 		writeErr(w, 500, err.Error())
