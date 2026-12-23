@@ -119,11 +119,14 @@ func (a *App) dial(p connParams) (*ssh.Client, ssh.PublicKey, error) {
 	return ssh.NewClient(c, chans, reqs), seen, nil
 }
 
+// errAuthRefused: o servidor respondeu e recusou o login (diferente de falha de rede).
+var errAuthRefused = errors.New("O servidor recusou o usuário, a senha ou a chave.")
+
 func friendlyErr(err error, addr string) error {
 	m := err.Error()
 	switch {
 	case strings.Contains(m, "unable to authenticate"):
-		return errors.New("O servidor recusou o usuário, a senha ou a chave.")
+		return errAuthRefused
 	case strings.Contains(m, "i/o timeout"), strings.Contains(m, "deadline exceeded"):
 		return fmt.Errorf("Sem resposta de %s (tempo esgotado). Confira IP, porta e firewall.", addr)
 	case strings.Contains(m, "connection refused"):

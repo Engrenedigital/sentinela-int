@@ -221,6 +221,16 @@ credentials, and:
 Steps 3–5 require the dashboard password and are available only after
 step 1's key has been installed and a connection test has passed.
 
+**General dashboard key.** The dashboard's "own" key (registration option)
+is the same on every server. Step 1 does **not** remove it unless you check
+"also revoke the general dashboard key on this server". If another
+registration of the same account logs in with it, the dashboard warns you
+and asks for confirmation. After removing it from `~/.ssh/authorized_keys`,
+the dashboard checks the `AuthorizedKeysFile` files (via `sshd -T`) and tries
+to log in with it: it only reports "revoked" when everything confirms it;
+otherwise it reports "still authorized" or "not confirmed". It never edits
+other files.
+
 **Containers, Swarm, and Kubernetes** — available in the server side
 panel and under **Details → Containers**. To make changes, first enable
 **Manage containers** for that server (the dashboard password is

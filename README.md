@@ -179,6 +179,13 @@ firewall, fail2ban, Docker, último login SSH, último acesso pelo painel e as c
   4. trocar a porta do SSH;
   5. SSH só para o painel e IPs escolhidos (e reabrir para todos). Só com ufw.
 
+**Chave geral do painel.** A chave "do próprio painel" (opção do cadastro) é a mesma em todos
+os servidores. O passo 1 **não** a remove, a menos que você marque "Também revogar a chave geral
+do painel neste servidor". Se outro cadastro da mesma conta entra com ela, o painel avisa e pede
+confirmação. Depois de remover do `~/.ssh/authorized_keys`, o painel confere os arquivos do
+`AuthorizedKeysFile` (via `sshd -T`) e tenta entrar com ela: só diz "revogada" se tudo confirmar;
+senão informa "ainda autorizada" ou "não confirmada". Ele não edita outros arquivos.
+
 As ações dos passos 3 a 5 pedem a senha do painel e só aparecem depois da chave do passo 1
 e de um teste de conexão aprovado.
 
