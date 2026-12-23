@@ -295,6 +295,9 @@ Os pesos estão em `internal/server/score.go`.
 - Cada agente tem um token próprio; o painel guarda só o hash.
 - O terminal só executa comandos fixos (shell, htop, docker logs/stats); o nome do
   container é validado. O WebSocket só aceita a mesma origem.
+- O shell e o terminal dentro de container ou pod pedem a senha do painel (vale por 5 minutos).
+  htop, docker stats e logs abrem sem ela, mas só para ver: o painel descarta o teclado, menos
+  setas, PgUp/PgDn, Home/End, `q` e Ctrl+C. Logs podem conter segredos das aplicações.
 - Dados dos agentes entram na tela sempre como texto, nunca como HTML.
 - Exibir ou copiar uma credencial pede a senha do painel (a confirmação vale por 5 minutos) e fica no histórico.
 

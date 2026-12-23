@@ -366,6 +366,11 @@ Weights are defined in `internal/server/score.go`.
 -   First access requires a code printed in the logs, preventing someone
     else from configuring the dashboard before you.
 -   Each agent has its own token; the dashboard stores only its hash.
+-   The shell and the terminal inside a container or pod ask for the
+    dashboard password (valid for 5 minutes). htop, docker stats, and
+    logs open without it, but view-only: the dashboard discards keyboard
+    input except arrows, PgUp/PgDn, Home/End, `q`, and Ctrl+C. Logs may
+    contain application secrets.
 -   The terminal runs only fixed commands (shell, htop, docker
     logs/stats); container names are validated. The WebSocket accepts
     connections only from the same origin.

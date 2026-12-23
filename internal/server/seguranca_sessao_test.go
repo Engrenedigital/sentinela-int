@@ -233,13 +233,18 @@ type wsTeste struct {
 
 func abrirTerminal(t *testing.T, srvURL, sid string) *wsTeste {
 	t.Helper()
+	return abrirTerminalModo(t, srvURL, sid, "shell")
+}
+
+func abrirTerminalModo(t *testing.T, srvURL, sid, modo string) *wsTeste {
+	t.Helper()
 	host := strings.TrimPrefix(srvURL, "http://")
 	conn, err := net.Dial("tcp", host)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	conn.Write([]byte("GET /ws/terminal?server=srv1&mode=shell HTTP/1.1\r\nHost: " + host +
+	conn.Write([]byte("GET /ws/terminal?server=srv1&mode=" + modo + " HTTP/1.1\r\nHost: " + host +
 		"\r\nOrigin: http://" + host + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
 		"Sec-WebSocket-Version: 13\r\nCookie: sentinela_sid=" + sid + "\r\n\r\n"))
 	br := bufio.NewReader(conn)

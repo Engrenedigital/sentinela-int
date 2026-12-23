@@ -778,12 +778,15 @@ const icon2 = kind => { const el = icon('copy'); el.firstChild.setAttribute('d',
 // ---------- terminal (htop, shell, logs) ----------
 
 async function terminalModal(s, mode, arg) {
-  try { await api('POST', '/api/elevate', {}); }
-  catch (e) {
-    if (!e.data || !e.data.need_password) { toast(e.message, true); return; }
-    const pw = await askPassword('Confirme a senha do painel', 'O terminal dá acesso ao servidor. A confirmação vale por 5 minutos.');
-    if (!pw) return;
-    try { await api('POST', '/api/elevate', { password: pw }); } catch (err) { toast(err.message, true); return; }
+  // só shell e exec pedem a senha; htop, stats e logs são de leitura (o servidor é quem decide)
+  if (['shell', 'docker-exec', 'kube-exec'].includes(mode)) {
+    try { await api('POST', '/api/elevate', {}); }
+    catch (e) {
+      if (!e.data || !e.data.need_password) { toast(e.message, true); return; }
+      const pw = await askPassword('Confirme a senha do painel', 'O terminal dá acesso ao servidor. A confirmação vale por 5 minutos.');
+      if (!pw) return;
+      try { await api('POST', '/api/elevate', { password: pw }); } catch (err) { toast(err.message, true); return; }
+    }
   }
   const titles = { htop: 'htop', shell: 'Terminal', 'docker-stats': 'docker stats', 'docker-logs': 'Logs de ' + arg, 'docker-exec': 'Terminal em ' + arg, 'kube-logs': 'Logs de ' + arg, 'kube-exec': 'Terminal em ' + arg };
   const box = h('div', { id: 'termbox' });

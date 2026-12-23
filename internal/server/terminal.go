@@ -48,6 +48,19 @@ func terminalCommand(mode, arg string) (cmd, label string, err error) {
 	return "", "", errors.New("modo desconhecido")
 }
 
+// readOnlyModes só mostram coisas e abrem sem a senha do painel. Qualquer outro modo (inclusive
+// um desconhecido) é tratado como interativo.
+var readOnlyModes = map[string]bool{"htop": true, "docker-stats": true, "docker-logs": true, "kube-logs": true}
+
+// viewKeys é o que um modo de leitura aceita do teclado sem a senha: navegar e sair. htop e top
+// têm terminal e, como root, matariam processos (F9, k, clique) se recebessem qualquer tecla.
+var viewKeys = map[string]bool{
+	"q": true, "\x03": true,
+	"\x1b[A": true, "\x1b[B": true, "\x1b[C": true, "\x1b[D": true, // setas
+	"\x1bOA": true, "\x1bOB": true, "\x1bOC": true, "\x1bOD": true, // setas em modo de aplicação
+	"\x1b[5~": true, "\x1b[6~": true, "\x1b[H": true, "\x1b[F": true, "\x1bOH": true, "\x1bOF": true, // PgUp, PgDn, Home, End
+}
+
 // terminalRecheck é o intervalo em que o terminal aberto confere se a sessão do painel
 // ainda vale (logout, troca de senha, expiração). Os testes encurtam com App.termRecheck.
 const terminalRecheck = 5 * time.Second // só uma consulta ao mapa de sessões: pode ser curto
@@ -80,13 +93,14 @@ func (a *App) hTerminal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origem recusada", http.StatusForbidden)
 		return
 	}
-	// Terminal é root no servidor: um cookie roubado não basta, exige a senha há pouco
-	// (POST /api/elevate).
-	if !a.sess.elevated(sid) {
+	q := r.URL.Query()
+	// Shell e exec são root no servidor: um cookie roubado não basta, exige a senha há pouco
+	// (POST /api/elevate). Os modos de leitura abrem sem ela, mas só com as teclas de viewKeys.
+	fullInput := a.sess.elevated(sid)
+	if !fullInput && !readOnlyModes[q.Get("mode")] {
 		http.Error(w, "confirme a senha do painel", http.StatusForbidden)
 		return
 	}
-	q := r.URL.Query()
 	s, ok := a.getServer(q.Get("server"))
 	if !ok {
 		http.Error(w, "servidor não encontrado", http.StatusNotFound)
@@ -223,6 +237,9 @@ func (a *App) hTerminal(w http.ResponseWriter, r *http.Request) {
 		}
 		switch m.T {
 		case "i":
+			if !fullInput && !viewKeys[m.D] {
+				continue
+			}
 			stdin.Write([]byte(m.D))
 		case "r":
 			if m.C >= 20 && m.C <= 500 && m.R >= 5 && m.R <= 200 {
